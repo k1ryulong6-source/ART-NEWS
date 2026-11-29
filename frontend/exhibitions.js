@@ -154,74 +154,12 @@
     const e = C.escape, $ = id => document.getElementById(id), size = 18;
     const filter = { scope:'JP', prefecture:'all', medium:'all', stage:'top', personal:'all', sort:'recommended', query:'', page:1 };
     const scopes = [['JP','日本'],['world','日本以外'],['all','全球']];
-    const sections = [['top','在展推荐'],['upcoming','即将开展'],['all','所有展期'],['active','正在展出（全部）'],['closing','7 天内闭展'],['important','重点展'],['ended','已闭展'],['unknown','展期待定']];
+    const sections = [['top','正在展出'],['upcoming','即将开展'],['all','全部展览'],['active','正在展出（全部）'],['closing','7 天内闭展'],['important','重点展'],['ended','已闭展'],['unknown','展期待定']];
     const personal = [['all','全部展览'],['records','我的观展记录'],...Object.entries(statuses),['favorite','收藏'],['venues','收藏场馆的展览']];
     let catalog = !server && boot.japan_exhibitions || null, pending = false, failed = false, records = new Map(), current = new Map(), areas = new Map();
     let venues = new Map();
     const details = new Map(), detailPending = new Set(), detailFailed = new Set();
     let filtersOpen = false;
-    let layoutFrame = 0;
-    function layoutCards() {
-      const list = document.querySelector('.exhibition-list');
-      const width = list?.clientWidth;
-      if (!width) return;
-      const cards = [...list.querySelectorAll('.exhibition-card')];
-      if (!cards.length) return;
-      const style = root.getComputedStyle(list);
-      const columns = Number(style.getPropertyValue('--exhibition-columns')) || 3;
-      const gap = parseFloat(style.getPropertyValue('--exhibition-column-gap')) || 0;
-      const columnWidth = (width - gap * (columns - 1)) / columns;
-      const ratios = cards.map(card => {
-        const img = card.querySelector('figure:not([hidden]) img');
-        return img ? (img.naturalWidth / img.naturalHeight || 4 / 3) : 0;
-      });
-      // Plan from the bottom so a full row above cannot unnecessarily strand one poster at the end.
-      const plan = Array(cards.length + 1);
-      plan[cards.length] = {cost:0};
-      for (let start = cards.length - 1; start >= 0; start--) {
-        const maxCount = Math.min(columns, cards.length - start);
-        for (let count = maxCount; count > 0; count--) {
-          const line = ratios.slice(start, start + count);
-          const height = (width - gap * (count - 1)) / line.reduce((sum, ratio) => sum + ratio, 0);
-          if (count > 1 && (height > columnWidth * 1.6 || height * Math.min(...line) < columnWidth * 0.66)) continue;
-          const cost = plan[start + count].cost + 1 + (count === 1 ? cards.length : 0);
-          if (!plan[start] || cost < plan[start].cost) plan[start] = {count,cost};
-        }
-      }
-      const rows = [];
-      for (let start = 0; start < cards.length; start += plan[start].count) {
-        const end = start + plan[start].count;
-        rows.push({cards:cards.slice(start, end), ratios:ratios.slice(start, end)});
-      }
-      const existing = [...list.children].filter(node => node.classList.contains('exhibition-row'));
-      const regroup = existing.length !== rows.length || rows.some((row, i) =>
-        row.cards.length !== existing[i].children.length || row.cards.some((card, j) => card !== existing[i].children[j]));
-      const focused = regroup && list.contains(document.activeElement) ? document.activeElement : null;
-      const lines = rows.map((row, i) => {
-        const line = regroup ? document.createElement('div') : existing[i];
-        if (regroup) {
-          line.className = 'exhibition-row';
-          line.append(...row.cards);
-        }
-        line.style.setProperty('--exhibition-tracks', row.cards.length > 1
-          ? row.ratios.map(ratio => `minmax(0, ${ratio}fr)`).join(' ') : 'minmax(0, 1fr)');
-        if (row.cards.length === 1) line.style.setProperty('--exhibition-single-ratio', row.ratios[0] || 4 / 3);
-        return line;
-      });
-      if (regroup) list.replaceChildren(...lines);
-      focused?.focus({preventScroll:true});
-    }
-    function scheduleLayout() {
-      if (layoutFrame) return;
-      layoutFrame = root.requestAnimationFrame(() => {
-        layoutFrame = 0;
-        layoutCards();
-      });
-    }
-    root.addEventListener('resize', scheduleLayout);
-    document.addEventListener('load', event => {
-      if (event.target.matches?.('.exhibition-card img')) scheduleLayout();
-    }, true);
     function restore(value) {
       if (!value) { records.clear(); venues.clear(); return; }
       const saved = JSON.parse(value);
@@ -271,7 +209,7 @@
       const notes = [row.followedNew && '收藏场馆新展', row.date_conflict && '日期有出入', row.status === 'tentative' && '暂定',
         row.log?.status === 'visited' && '去过', row.log?.rating && `我的评分 ${row.log.rating}/5`].filter(Boolean);
       const importanceReason = row.recommendation?.reason || '';
-      return `<article class="exhibition-card" data-ex-id="${id}" data-importance="${row.importance}">
+      return `<article class="content-card exhibition-card" data-ex-id="${id}" data-importance="${row.importance}">
         ${picture ? `<figure class="exhibition-art"><a class="card-image-link exhibition-card-image" href="${destination}" data-ex-detail="${id}" tabindex="-1" aria-label="查看展览 ${name}"><img src="${e(picture)}" alt="" loading="${eagerImage ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer" data-ex-image></a></figure>` : ''}
         <div class="exhibition-card-body">${due || showImportance || notes.length ? `<div class="meta exhibition-kicker">
         ${due ? `<span class="${closing ? 'exhibition-urgent' : ''}">${e(due)}</span>` : ''}
@@ -291,8 +229,8 @@
       const report = catalog.coverage, c = report.counts;
       const checked = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'short'}).format(new Date(catalog.generated_at));
       const src = Object.values(report.sources).map(row => `<li><a href="${e(C.safeUrl(row.url))}" target="_blank" rel="noopener noreferrer">${e(row.name)} ↗</a> · ${row.complete ? '已核对' : '有待补核'} · ${row.pages} 页 · ${row.collected} 条展览记录${row.listed != null ? ` · 读取 ${row.observed}/${row.listed} 条目录记录` : ''}</li>`).join('');
-      return `<details class="exhibition-coverage"><summary>日本覆盖 · ${c.prefectures_directory_complete}/47 个地方目录已核满 · ${c.official_calendars_checked}/${c.official_calendars_total} 个官网日历已核对</summary>
-        <p>东京时间 ${e(checked)}。某地目录为零，仍可能有未登记的展览。${boot.exhibition_report ? ` <a class="text-link" href="${e(boot.exhibition_report)}">查看完整核对数据 ↗</a>` : ''}</p>
+      return `<details class="exhibition-coverage"><summary>来源与覆盖</summary>
+        <p>日本 ${c.prefectures_directory_complete}/47 个地方目录已核满，${c.official_calendars_checked}/${c.official_calendars_total} 个官网日历已核对。东京时间 ${e(checked)}。某地目录为零，仍可能有未登记的展览。${boot.exhibition_report ? ` <a class="text-link" href="${e(boot.exhibition_report)}">查看完整核对数据 ↗</a>` : ''}</p>
         <ul class="exhibition-source-list">${src}</ul>
         <div class="exhibition-table-wrap"><table><caption>按都道府县核对</caption><thead><tr><th scope="col">地区</th><th scope="col">公开目录</th><th scope="col">在展与待开展</th><th scope="col">场馆日历</th></tr></thead><tbody>
         ${report.prefectures.map(a => `<tr><th scope="row">${e(a.name)}</th><td>${a.directory.complete ? a.directory.listed + ' 条，已核满' : '待补核'}</td><td>${a.active_or_upcoming}</td><td>${a.official_calendars ? a.official_calendars_checked + '/' + a.official_calendars : '尚未直连'}</td></tr>`).join('')}
@@ -329,37 +267,38 @@
       const savedDue = closing.filter(r=>r.log?.status === 'want').length;
       const followed = highlights && venues.size ? rank(C,all,records,{...options,scope:'all',prefecture:'all',medium:'all',stage:'all',personal:'venues',sort:'recommended'}).filter(row=>row.followedNew) : [];
       const showImportance = ['top','upcoming','important'].includes(stage);
-      const counts = importanceLabels.map((label, tier)=>list.filter(row=>row.importance === tier).length);
       const pages = Math.max(1,Math.ceil(list.length / size));
       const page = Math.min(pages,Math.max(1,filter.page));
       if (!pending) filter.page = page;
-      const filterCount = Number(filter.scope !== 'JP') + ['prefecture','medium','personal'].filter(key => filter[key] !== 'all').length
-        + Number(filter.sort !== 'recommended' && !showImportance);
       const showingFavorites = filter.personal === 'favorite';
-      const sectionName = filter.personal === 'all' ? ({top:'正在展出',all:searching ? '展览检索结果' : '全部展览'})[stage] || sections.find(([key])=>key===stage)?.[1]
-        : showingFavorites ? '收藏的展览' : personal.find(([key])=>key===filter.personal)?.[1];
-      const resultCount = stage === 'top' ? '' : `<span class="count-label">${list.length} 场</span>`;
+      const stageTabs = sections.slice(0,3);
+      const showHeading = filter.personal !== 'all' || searching || !stageTabs.some(([key])=>key===stage);
+      const sectionName = (filter.personal === 'all'
+        ? stage === 'all' && searching ? '展览检索结果' : sections.find(([key])=>key===stage)?.[1]
+        : showingFavorites ? '收藏的展览' : personal.find(([key])=>key===filter.personal)?.[1]) || '展览清单';
       const personalButton = (key, label) => `<button class="text-link exhibition-action" data-ex-personal="${key}"${key === 'records' ? ' data-ex-mine' : ''} aria-pressed="${filter.personal === key}">${label}</button>`;
       return `<div class="exhibition-page" data-ui="exhibition-desk"><div class="filters exhibition-controls">
-        <div class="scope-links exhibition-personal" role="group" aria-label="个人展览">${personalButton('records','观展记录')}${personalButton('favorite','收藏')}</div>
-        <button type="button" class="text-link exhibition-filter-toggle" data-ex-toggle-filters aria-controls="exhibition-filter-panel" aria-expanded="${filtersOpen}">筛选${filterCount ? ' · ' + filterCount : ''}<span aria-hidden="true"></span></button>
+        ${filter.personal === 'all' ? `<div class="tabs exhibition-stage-tabs" role="group" aria-label="展期">${stageTabs.map(([key,label])=>`<button class="tab ${stage===key?'active':''}" data-ex-stage="${key}" aria-pressed="${stage===key}">${label}</button>`).join('')}</div>` : ''}
+        ${closing.length ? `<button class="text-link exhibition-deadline-jump" data-ex-closing title="${closing.length} 场${savedDue ? '，想去 ' + savedDue + ' 场' : ''}">7 天内闭展</button>` : ''}
+        <div class="scope-links exhibition-personal" role="group" aria-label="观展与筛选">
+          ${personalButton('records','观展记录')}${personalButton('favorite','收藏')}
+          <button type="button" class="text-link exhibition-filter-toggle" data-ex-toggle-filters aria-controls="exhibition-filter-panel" aria-expanded="${filtersOpen}">筛选<span aria-hidden="true"></span></button>
+        </div>
         <div id="exhibition-filter-panel" class="filter-selects exhibition-selects exhibition-filter-panel"${filtersOpen ? '' : ' hidden'}>${select('scope',scopes,'地区')}
           ${filter.scope !== 'world' ? select('prefecture',[['all','全部地区'],...[...areas.values()].map(a=>[a.code,a.name]),['unknown','地点待确认']],'都道府县') : ''}
           ${select('medium',[['all','全部类型'],...Object.entries(types)],'类型')}${select('stage',sections,'展期',stage)}${select('personal',personal,'个人标签')}
           ${showImportance ? '' : select('sort',[['recommended','推荐顺序'],['closing','闭展在先'],['new','最近收录']],'排序')}</div></div>
         ${pending ? '<p class="compact-note" role="status">正在读取日本展览目录…</p>' : failed ? '<p class="compact-note">日本目录暂未载入，以下显示现有活动。 <button class="text-link" data-ex-retry>重试</button></p>' : ''}
-        ${followed.length ? `<section class="exhibition-section exhibition-deadlines" data-ui="venue-updates"><div class="exhibition-section-head"><h2>收藏场馆新展</h2><button class="text-link" data-ex-personal="venues">查看全部 ↗</button></div>
+        ${followed.length ? `<section class="exhibition-section exhibition-deadlines" data-ui="venue-updates"><div class="section-title exhibition-section-head"><h2>收藏场馆新展</h2><button class="text-link" data-ex-personal="venues">查看全部 ↗</button></div>
           <ul>${followed.slice(0,5).map(r=>`<li data-ex-id="${e(r.id)}"><span>${e(C.dateLabel(r.start_date))} ${r.phase === 'upcoming' ? '开展' : '已开展'}</span><a class="card-title exhibition-title" href="${e(detailHref(r))}">${e(title(r))}</a><span>${e(town(r))}</span></li>`).join('')}</ul></section>` : ''}
-        ${showingFavorites ? `<section class="exhibition-section"><div class="exhibition-section-head"><h2>收藏的场馆</h2><span class="count-label">${venues.size} 个</span></div>
+        ${showingFavorites ? `<section class="exhibition-section"><div class="section-title exhibition-section-head"><h2>收藏的场馆</h2></div>
           ${venues.size ? `<ul class="exhibition-venue-list">${[...venues.values()].map(venue=>`<li><span>${e(venue.name)}${venue.place ? `<small>${e(venue.place)}</small>` : ''}</span>${venueButton(venue.id,venue.name)}</li>`).join('')}</ul>`
             : '<p class="compact-note">可在展览正文中收藏场馆。</p>'}</section>` : ''}
-        ${filter.personal === 'all' ? `<div class="exhibition-stage-switch"><div class="tabs" role="group" aria-label="展览清单">${[['top','在展推荐'],['upcoming','即将开展'],['all','全部展览']].map(([key,label])=>`<button class="tab ${stage===key?'active':''}" data-ex-stage="${key}" aria-pressed="${stage===key}">${label}</button>`).join('')}</div>
-          ${closing.length ? `<button class="text-link exhibition-deadline-jump" data-ex-closing>7 天内闭展 · ${closing.length} 场${savedDue ? ' · 想去 ' + savedDue + ' 场' : ''}</button>` : ''}</div>` : ''}
-        <section class="exhibition-section" id="exhibition-results"><div class="exhibition-section-head" data-ex-count="${list.length}"><h2>${e(sectionName || '展览清单')}</h2>${resultCount}</div>
-          ${showImportance && list.length ? `<p class="exhibition-tier-counts">${counts.map((amount,tier)=>amount ? `<span>${importanceLabels[tier]} ${amount}</span>` : '').reverse().join('')}</p>` : ''}
-          <div class="exhibition-list">${list.slice(size*(page-1),size*page).map((row,index)=>card(row, showImportance, stage, index < 3)).join('') || `<p class="exhibition-empty">${showingFavorites ? '没有符合条件的收藏展览。' : '当前筛选没有展览。'}</p>`}</div>
-          ${pages > 1 ? `<nav class="news-pagination" aria-label="展览分页"><button class="text-link" data-ex-page="${page-1}" ${page===1?'disabled':''}>‹ 上一页</button>
-            <label>第 <select data-ex-filter="page" aria-label="展览页码">${Array.from({length:pages},(_,i)=>option(i+1,i+1,page)).join('')}</select> / ${pages} 页</label>
+        <section class="exhibition-section" id="exhibition-results" data-ex-count="${list.length}" aria-label="${e(sectionName)}">
+          ${showHeading ? `<div class="section-title exhibition-section-head"><h2>${e(sectionName)}</h2><span class="count-label">${list.length} 场</span></div>` : ''}
+          <div class="card-grid exhibition-list">${list.slice(size*(page-1),size*page).map((row,index)=>card(row, showImportance, stage, index < 4)).join('') || `<p class="exhibition-empty">${showingFavorites ? '没有符合条件的收藏展览。' : '当前筛选没有展览。'}</p>`}</div>
+          ${pages > 1 ? `<nav class="news-pagination" aria-label="展览分页" data-ui="pagination"><button class="text-link" data-ex-page="${page-1}" ${page===1?'disabled':''}>‹ 上一页</button>
+            <label>第 <select data-ex-filter="page" aria-label="展览页码">${Array.from({length:pages},(_,i)=>option(i+1,i+1,page)).join('')}</select> 页 · 共 ${pages} 页</label>
             <button class="text-link" data-ex-page="${page+1}" ${page===pages?'disabled':''}>下一页 ›</button></nav>` : ''}
         </section>${live && !showingFavorites ? coverage() : ''}
         <details class="exhibition-coverage"><summary>备份我的观展记录</summary><p>笔记、评分、标签和收藏场馆保存在本浏览器。换设备可导出再导入。</p>
@@ -500,7 +439,6 @@
       if (event.target.matches?.('[data-ex-image]')) {
         const image = event.target.closest('figure');
         if (image) image.hidden = true;
-        if (event.target.closest('.exhibition-card')) scheduleLayout();
       }
     }, true);
     document.addEventListener('click', event => {
@@ -581,7 +519,7 @@
       return {entries,pending,failed,includesLegacy:catalog?.includes_legacy_events};
     }
     const hidden = id => records.get(id)?.status === 'uninterested';
-    return { view, layoutCards, inlineReader, readerTitle, calendarInventory, hidden, searchQuery: () => filter.query, setSearchQuery, listState: () => ({...filter, filtersOpen}), restoreList, isLoading: () => pending };
+    return { view, inlineReader, readerTitle, calendarInventory, hidden, searchQuery: () => filter.query, setSearchQuery, listState: () => ({...filter, filtersOpen}), restoreList, isLoading: () => pending };
   }
   const api = { create, phase, closingDays, rank, parseLog, parseVenues };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

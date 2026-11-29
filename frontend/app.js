@@ -377,7 +377,6 @@
     $('main').innerHTML = needsArchive ? (archiveFailed
       ? '<p role="status">旧闻索引暂时无法载入。<button class="text-link" data-action="retry-archive">重试</button></p>'
       : '<p role="status">正在载入旧闻索引…</p>') : (views[state.view] || today)();
-    exhibitions?.layoutCards?.();
     const loadingList = (state.view === 'exhibitions' && exhibitions?.isLoading()) || (state.view === 'calendar' && schedule?.isLoading());
     if (scrollToRestore && !needsArchive && !loadingList) {
       const {top, anchor} = scrollToRestore;

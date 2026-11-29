@@ -155,3 +155,106 @@ class FilmMetadataTests(unittest.TestCase):
         self.assertEqual(public['films']['first'], public['films']['second'])
         self.assertNotIn('double', public['films'])
         self.assertEqual(result['report']['works'], 1)
+
+    def test_catalogue_id_shares_douban_title_across_release_and_showings(self):
+        url = 'https://eiga.com/movie/123/'
+        release = event('release', title_original='長い題名', evidence_url=url, event_type='cinema_release')
+        showing = {'id': 'showing', 'title_original': '別の表記', 'event_type': 'cinema_release', 'evidence_url': url}
+        slot = event('slot', title_original='長い題名 改訂版', programme_url=url)
+        remake = event('remake', title_original='長い題名', programme_url='https://eiga.com/movie/234/')
+        match = {'title_zh': '对应片名', 'douban_id': '12345', 'douban_url': 'https://movie.douban.com/subject/12345/'}
+        calendar = {'items': [release, slot, remake], 'now_showing': [showing]}
+        result = calendar_with_films(calendar=calendar, metadata={'records': {film_key(release): match}})
+        self.assertEqual(result['films']['showing'], match)
+        self.assertEqual(result['films']['slot'], match)
+        self.assertNotIn('remake', result['films'])
+
+        conflict = {**match, 'douban_id': '23456', 'title_zh': '另一版本'}
+        records = {film_key(release): match, film_key(slot): conflict}
+        result = calendar_with_films(calendar=calendar, metadata={'records': records})
+        self.assertNotIn('showing', result['films'])
+
+    def test_title_queue_prioritizes_releases_and_includes_undated_catalogue(self):
+        old_check = '2026-11-28T01:00:00+00:00'
+        poster = 'https://example.org/poster.jpg'
+        soon = event('soon', title_original='Upcoming', event_type='cinema_release',
+                     evidence_url='https://eiga.com/movie/12/', poster_url=poster, start_date='2026-12-03')
+        slot = event('slot', title_original='Upcoming (Japanese Release)', programme_url='https://eiga.com/movie/12/')
+        showing = {'id': 'showing', 'title_original': 'In cinema', 'event_type': 'cinema_release',
+                   'evidence_url': 'https://eiga.com/movie/13/', 'poster_url': poster}
+        missing_art = event('art', title_original='Already matched', event_type='cinema_release')
+
+        class Lookup(MovieLookup):
+            def resolve(self, row, **options):
+                if options['verify_title']:
+                    subject = '14' if row['id'] == 'soon' else '15'
+                    return {'title_zh': '中文片名', 'douban_id': subject}
+                raise AssertionError('a missing poster outranked unmapped titles')
+
+        calendar = {'items': [missing_art, soon, slot], 'now_showing': [showing]}
+        previous = {'records': {
+            film_key(soon): {'checked_at': old_check},
+            film_key(missing_art): {'title_zh': '已有片名', 'douban_id': '16'},
+        }}
+        batch = refresh_metadata(calendar, [], previous, limit=2, lookup=Lookup(),
+                                 instant=datetime(2026, 11, 29, tzinfo=timezone.utc))
+        self.assertEqual(batch['report']['title_matches_this_run'], 2)
+        self.assertEqual(batch['report']['now_showing_with_douban_title'], 1)
+        films = calendar_with_films(calendar=calendar, metadata=batch)['films']
+        self.assertEqual(films['slot']['douban_id'], films['soon']['douban_id'])
+
+    def test_bilingual_original_and_year_are_checked_against_douban(self):
+        class Lookup(MovieLookup):
+            def source_facts(self, row):
+                return {'original_title': '原製片名 Sample Film', 'year': 2026, 'identity_source_url': row['evidence_url']}
+            def wikidata(self, title, year):
+                self.seen_title = title
+                return {'tmdb': '12', 'year': year, 'source': 'https://www.wikidata.org/wiki/Q12'}
+            def douban(self, title):
+                return ({'1': '新片中文名'} if title == 'Sample Film 2026' else {'2': '同名旧片', '1': '新片中文名'}), title
+
+        lookup = Lookup()
+        result = lookup.resolve(event('sample', poster_url='https://example.org/poster.jpg'))
+        self.assertEqual(lookup.seen_title, 'Sample Film')
+        self.assertEqual(result['title_zh'], '新片中文名')
+        self.assertEqual(result['match_source_url'], 'Sample Film 2026')
+
+    def test_streaming_series_needs_matching_netflix_id_and_series_type(self):
+        candidates = {key: entity('Same Title', year, subject, '42') for key, year, subject in (
+            ('Q1', 2026, '1'), ('Q2', 2024, '2'), ('Q3', 2026, '3')
+        )}
+        for key, netflix_id, kind in (('Q1', '42', 'Q11424'), ('Q2', '42', 'Q5398426'), ('Q3', '43', 'Q5398426')):
+            claims = candidates[key]['claims']
+            claims['P1874'] = [{'mainsnak': {'datavalue': {'value': netflix_id}}}]
+            claims['P31'] = [{'mainsnak': {'datavalue': {'value': {'id': kind}}}}]
+        self.assertEqual(wikidata_matches(candidates, 'Same Title', 2026, series=True, netflix_id='42')['id'], '2')
+        self.assertEqual(wikidata_matches(candidates, 'Same Title', 2026, netflix_id='42')['id'], '1')
+        self.assertEqual(wikidata_matches(candidates, 'Same Title', 2026, series=True, netflix_id='44'), {})
+        self.assertEqual(wikidata_matches(candidates, 'Same Title', 2026, series=True, netflix_id='42', season=2), {})
+
+    def test_douban_source_failure_leaves_title_eligible(self):
+        row = event('blocked', title_original='Unresolved Film', poster_url='https://example.org/poster.jpg')
+
+        class Lookup(MovieLookup):
+            def source_facts(self, row): return {}
+            def wikidata(self, title, year): return {}
+            def douban(self, title): return {}, None
+
+        result = refresh_metadata({'items': [row]}, [], {'records': {}},
+                                  instant=datetime(2026, 11, 29, tzinfo=timezone.utc), lookup=Lookup())
+        self.assertEqual(result['report']['title_deferred_this_run'], 1)
+        self.assertEqual(result['report']['title_attempts_this_run'], 0)
+        record = result['records'][film_key(row)]
+        self.assertNotIn('title_lookup_failed', record)
+        self.assertNotIn('title_checked_at', record)
+
+    def test_wikidata_can_supply_the_title_attached_to_the_douban_statement(self):
+        work = entity('Example Film', 2026, '123', '456')
+        work['claims']['P4529'][0]['qualifiers'] = {
+            'P1810': [{'datavalue': {'value': '例子电影 Example Film (2026)'}}],
+        }
+        work['labels']['zh'] = {'value': '另一种译名'}
+        reference = wikidata_matches({'Q1': work}, 'Example Film', 2026)
+        match = MovieLookup().match_title(['Example Film'], 2026, reference)
+        self.assertEqual(match['title_zh'], '例子电影')
+        self.assertEqual(match['match_source_url'], 'https://www.wikidata.org/wiki/Q1#P4529')

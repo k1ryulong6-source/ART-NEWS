@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from bs4 import BeautifulSoup
 
-from backend.film_metadata import MovieLookup, calendar_with_films, film_key, page_movie, refresh_metadata, wikidata_matches
+from backend.film_metadata import MovieLookup, calendar_with_films, film_key, page_movie, parse_douban_awards, refresh_metadata, wikidata_matches
 
 
 def event(identifier, **fields):
@@ -258,3 +258,53 @@ class FilmMetadataTests(unittest.TestCase):
         match = MovieLookup().match_title(['Example Film'], 2026, reference)
         self.assertEqual(match['title_zh'], '例子电影')
         self.assertEqual(match['match_source_url'], 'https://www.wikidata.org/wiki/Q1#P4529')
+
+    def test_awards_match_before_the_per_film_budget_and_survive_source_failure(self):
+        url = 'https://movie.douban.com/awards/tiff/50/nominees'
+        page = '''<h1>第50届多伦多国际电影节 (2025)的获奖名单</h1><div class="r_main">
+          <a href="https://movie.douban.com/subject/36990045/">蓝鹭 Blue Heron</a>
+          <a href="https://other.example/subject/1/">错误的来源 Blue Heron</a></div>'''.encode()
+        self.assertEqual(parse_douban_awards(page, 2026), [])
+        row = event('blue', title_original='ブルーヘロン', programme_url='https://eiga.com/movie/212/')
+        row_record = {'original_title': 'Blue Heron', 'year': 2025, 'identity_source_url': row['programme_url']}
+        remake = event('remake', title_original='ブルーヘロン', programme_url='https://eiga.com/movie/312/')
+        calendar = {'items': [row, remake]}
+        records = {film_key(row): row_record, film_key(remake): {**row_record, 'year': 2010}}
+        sources = [{'url': url, 'year': 2025}]
+        instant = datetime(2026, 11, 30, tzinfo=timezone.utc)
+
+        class Lookup(MovieLookup):
+            def get(self, address):
+                self.asserted_url = address
+                return page
+
+        result = refresh_metadata(calendar, [], {'records': records}, limit=0, instant=instant,
+                                  lookup=Lookup(), award_sources=sources)
+        public = calendar_with_films(calendar=calendar, metadata=result)
+        self.assertEqual(public['films']['blue']['title_zh'], '蓝鹭')
+        self.assertEqual(public['films']['blue']['match_source_url'], url)
+        self.assertNotIn('title_zh', public['films']['remake'])
+        self.assertEqual(result['report']['award_matches_this_run'], 1)
+
+        class Unavailable(MovieLookup):
+            def get(self, address): return b''
+
+        result = refresh_metadata(calendar, [], {'records': records, 'douban_awards': result['douban_awards']},
+                                  limit=0, instant=datetime(2026, 12, 9, tzinfo=timezone.utc),
+                                  lookup=Unavailable(), award_sources=sources)
+        self.assertEqual(result['records'][film_key(row)]['title_zh'], '蓝鹭')
+        self.assertEqual(result['report']['award_pages_refreshed'], 0)
+
+    def test_award_ambiguity_and_series_do_not_create_matches(self):
+        url = 'https://movie.douban.com/awards/tiff/50/nominees'
+        instant = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        lookup = MovieLookup()
+        entries = [('1', '蓝鹭 Blue Heron'), ('2', '另一部蓝鹭 Blue Heron')]
+        source = {'year': 2025, 'url': url}
+        facts = {'year': 2025, 'original_title': 'Blue Heron', 'identity_source_url': 'https://eiga.com/movie/1/'}
+        seen = {'year': 2025, 'checked_at': instant.isoformat()}
+        lookup.load_awards([source], {url: {**seen, 'entries': entries}}, instant)
+        self.assertFalse(lookup.award_title(event('film'), facts))
+        lookup.load_awards([source], {url: {**seen, 'entries': entries[:1]}}, instant)
+        self.assertFalse(lookup.award_title(event('series', streaming_format='series'), facts))
+        self.assertFalse(lookup.award_title(event('film'), {**facts, 'douban_id': '2'}))

@@ -23,6 +23,8 @@ Netflix 读取 About Netflix 的公开新作表和新闻室、What's on Netflix 
 
 排期采集之后，自动读入 `data/film-metadata.json`。已核实的片名按映画.com 的作品编号或 Netflix 作品编号及季数复用，保留全部活动 ID、场次与出处。每批优先查缺中文片名的作品，在近期院线／流媒体、近期场次、日本在映和旧排期之间交替。未匹配片名一天后可重查，遇到来源访问失败则留到下一轮，图和简介仍使用七天间隔。`film_metadata_report` 记录本轮完成查名、命中、暂缓及已有片名的在映作品数。可用 `python scripts/collect_film_calendar.py --metadata-only` 独立补资料。
 
+`config/film-calendar.json` 中的 `douban_awards` 指向公开的影展入围和获奖名单。自动读取名单后以片方已有的完整原题和制作年份批量匹配名单上的唯一电影，保留豆瓣条目和名单出处。读不到或格式改变时沿用此前核实的名单。批量匹配在逐片搜索之前完成，报告分别列出读取的名单和匹配的作品。图和简介已齐备时，查名可以沿用记录里的片方原题及年份。
+
 `config/film-calendar.json` 配置公开排期来源。`python scripts/collect_film_calendar.py` 更新 `data/film-calendar.json`。GitHub Actions 在东京 07:35、17:35 调度，随后发布资料与来源状态。采集失败时保留已核实的记录。`/film-calendar.json` 可核对各来源的最近读取及逐条出处。
 
 另经核实的首播可写入同一配置的 `verified_premieres`，记录作品页、正式公告、平台和日期。剧集填写 `streaming_format` 和 `streaming_season`。收录记录的 `premiere_source_url` 供读者在详情中核对。单纯的配信日期继续从旧日历入口过滤，已归档资讯仍可阅读。

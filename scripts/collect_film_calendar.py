@@ -26,7 +26,7 @@ if __name__ == '__main__':
     events = read_snapshot(snapshot)['events'] if snapshot.exists() else []
     limits = {name: value for name, value in {'limit': args.metadata_limit, 'seconds': args.metadata_seconds}.items()
               if value is not None}
-    metadata = refresh_metadata(result, events, read_metadata(), **limits)
+    metadata = refresh_metadata(result, events, read_metadata(), award_sources=registry.get('douban_awards', ()), **limits)
     write_metadata(metadata)
     print(json.dumps({'generated_at': result['generated_at'], 'items': len(result['items']),
                       'sources': result['sources'], 'metadata': metadata['report']}, ensure_ascii=False, indent=2))

@@ -338,6 +338,25 @@ def chinese_title(title):
     return re.search(r'[\u3400-\u9fff]', title) and not re.search(r'[\u3040-\u30ff\uac00-\ud7af]', title)
 
 
+def parse_douban_awards(page, year):
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(page, 'html.parser', from_encoding='utf-8')
+    if not re.fullmatch(rf'第\d+届.+[（(]{year}[）)]的获奖名单', node_text(soup.h1)):
+        return []
+    entries = set()
+    for link in soup.select('.r_main a[href]'):
+        subject = re.fullmatch(r'https://movie\.douban\.com/subject/(\d+)/', link['href'])
+        label = re.sub(r'[\u200b-\u200f\ufeff]', '', node_text(link)).strip()
+        if subject and label:
+            entries.add((subject[1], label))
+    return sorted(entries)
+
+
+def douban_title(subject, title, source_url):
+    return {'douban_id': subject, 'douban_url': f'https://movie.douban.com/subject/{subject}/',
+            'title_zh': title, 'match_source_url': source_url}
+
+
 def douban_statement_title(entity, subject, names):
     """Read the optional source title attached to the Douban ID itself."""
     titles = set()
@@ -408,6 +427,7 @@ class MovieLookup:
         self.wikidata_last = 0
         self.wikidata_unavailable = False
         self.locks = {}
+        self.award_index = defaultdict(dict)
 
     def get(self, url):
         url = urlunsplit(urlsplit(url)._replace(fragment=''))
@@ -475,6 +495,44 @@ class MovieLookup:
             self.error_reasons.setdefault(urlsplit(DOUBAN).hostname, 'unexpected_search_page')
         return {}, None
 
+    def load_awards(self, sources, cached, instant):
+        refresh_after = (instant - timedelta(days=7)).isoformat()
+        deadline = time.monotonic() + 35
+        saved = {}
+        refreshed = 0
+        for source in sources:
+            url, year = source['url'], source['year']
+            if not re.fullmatch(r'https://movie\.douban\.com/awards/[a-z0-9-]+/\d+/nominees', url):
+                continue
+            previous = cached.get(url, {})
+            if previous.get('year') == year and previous.get('entries'):
+                saved[url] = previous
+            if time.monotonic() >= deadline or saved.get(url, {}).get('checked_at', '') > refresh_after:
+                continue
+            if (payload := self.get(url)) and (entries := parse_douban_awards(payload, year)):
+                saved[url] = {'year': year, 'checked_at': instant.isoformat(), 'entries': entries}
+                refreshed += 1
+        self.award_index.clear()
+        for url, record in saved.items():
+            for subject, label in record['entries']:
+                for space in re.finditer(r'\s+', label):
+                    title, original = label[:space.start()], label[space.end():]
+                    original_key = name_key(original)
+                    if len(original_key) >= 8 and len(original.split()) > 1 and chinese_title(title):
+                        self.award_index[record['year'], original_key][subject, title] = url
+        return saved, refreshed
+
+    def award_title(self, row, facts):
+        if not facts.get('identity_source_url') or is_programme(row) or row.get('streaming_format') in SERIES_FORMATS:
+            return {}
+        original = work_title(facts.get('original_title') or row.get('title_original'))
+        matches = self.award_index.get((facts.get('year'), name_key(original)), {})
+        if len(matches) == 1:
+            (subject, title), source_url = next(iter(matches.items()))
+            if facts.get('douban_id') in (None, subject):
+                return douban_title(subject, title, source_url)
+        return {}
+
     def source_facts(self, row):
         from bs4 import BeautifulSoup
         from .reading import public_url
@@ -516,14 +574,15 @@ class MovieLookup:
             return {}
         return page_movie(row, BeautifulSoup(self.get(page), 'html.parser'), page)
 
-    def resolve(self, row, *, previous=None, verify_title=True):
+    def resolve(self, row, *, previous=None, verify_title=True, refresh_details=True):
         previous = previous or {}
         published = {key: row[key] for key in ART_FIELDS if row.get(key)}
         facts = {}
         if previous.get('identity_source_url'):
             facts = {field: previous[field] for field in ('original_title', 'year', 'identity_source_url')
                      if previous.get(field)}
-        facts.update({key: value for key, value in self.source_facts(row).items() if value})
+        if refresh_details or not facts.get('year'):
+            facts.update({key: value for key, value in self.source_facts(row).items() if value})
         facts.update(published)
         if is_programme(row):
             return facts
@@ -539,16 +598,17 @@ class MovieLookup:
         names = list(reversed(bilingual.groups())) + [title] if bilingual else [title]
         if series and season > 1:
             names = [f'{name} Season {season}' for name in names]
+        from_awards = self.award_title(row, {**facts, 'douban_id': previous.get('douban_id')}) if verify_title else {}
         cross_reference = {}
-        if verify_title or not (facts.get('poster_url') or previous.get('poster_url') or series):
+        if (verify_title and not from_awards) or not (facts.get('poster_url') or previous.get('poster_url') or series):
             for name in names[:2]:
                 cross_reference = (self.wikidata(name, year, series=series, netflix_id=netflix_id, season=season)
                                    if series or netflix_id else self.wikidata(name, year))
                 if cross_reference:
                     break
         if verify_title:
-            facts.update(self.match_title(names, year, cross_reference, series=series,
-                                          original_confirmed=bool(facts.get('original_title'))))
+            facts.update(from_awards or self.match_title(names, year, cross_reference, series=series,
+                                                        original_confirmed=bool(facts.get('original_title'))))
         if not series and not (facts.get('poster_url') or previous.get('poster_url')) and (tmdb := cross_reference.get('tmdb')) and tmdb.isdecimal():
             from bs4 import BeautifulSoup
             from .reading import public_url
@@ -570,8 +630,7 @@ class MovieLookup:
         if series and not subject:
             return {'title_lookup_failed': True} if self.wikidata_unavailable else {}
         if subject and (title := reference.get('douban_title')):
-            return {'douban_id': subject, 'douban_url': f'https://movie.douban.com/subject/{subject}/',
-                    'title_zh': title, 'match_source_url': reference['source'] + '#P4529'}
+            return douban_title(subject, title, reference['source'] + '#P4529')
         known_year = reference.get('year') or year
         matching_year = bool(reference.get('tmdb') and (not year or reference.get('year') == year))
         verified_link = {}
@@ -602,7 +661,7 @@ class MovieLookup:
         return verified_link
 
 
-def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seconds=300, lookup=None):
+def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seconds=300, lookup=None, award_sources=()):
     lookup = lookup or MovieLookup()
     instant = instant or datetime.now(timezone.utc)
     today = instant.astimezone(ZoneInfo('Asia/Tokyo')).date().isoformat()
@@ -621,11 +680,28 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
                 vera_titles[name_key(work_title(row['title_original']))].append((identifier, row['start_date']))
     works = [(identifier, row) for identifier, rows in groups.items() for row in rows]
     shared = verified_titles(works, records)
+    awards, refreshed_awards = lookup.load_awards(award_sources, previous.get('douban_awards', {}), instant)
+    award_matches = set()
+    now = instant.isoformat()
+    if awards:
+        for identifier, rows in groups.items():
+            row = rows[0]
+            work = title_work(row)
+            prior = with_verified_title(row, records.get(identifier, {}), shared)
+            if not prior.get('title_zh') and (match := lookup.award_title(row, prior)):
+                records[identifier] = {**prior, **match, 'source_title': row['title_original'], 'title_checked_at': now}
+                if work:
+                    records[identifier]['title_work'] = work
+                award_matches.add(work or identifier)
+        shared = verified_titles(works, records)
     title_checks = {}
+    title_attempts_at = {}
     for record in records.values():
         if work := record.get('title_work'):
             checked = record.get('title_checked_at', '')
             title_checks[work] = max(checked, title_checks.get(work, ''))
+            attempted = record.get('title_attempted_at', '')
+            title_attempts_at[work] = max(attempted, title_attempts_at.get(work, ''))
 
     queues = {name: [] for name in ('releases', 'screenings', 'showing', 'archive')}
     for identifier, rows in groups.items():
@@ -655,7 +731,8 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
         fill_profile = (needs_profile or not (has_art if programme or series else has_poster)) and prior.get('checked_at', '') <= retry_art_after
         if not (verify_title or fill_profile):
             continue
-        queues[queue].append((identifier, row, work, verify_title, last_title_check))
+        last_attempt = max(last_title_check, title_attempts_at.get(work, ''), prior.get('title_attempted_at', ''))
+        queues[queue].append((identifier, row, work, verify_title, last_attempt, fill_profile))
 
     for name, candidates in queues.items():
         candidates.sort(key=lambda item: item[1].get('start_date', ''), reverse=name == 'archive')
@@ -671,19 +748,17 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
             if not queues[name]:
                 continue
             candidate = queues[name].popleft()
-            _, _, work, verify_title, _ = candidate
+            _, _, work, verify_title, _, _ = candidate
             if verify_title and work:
                 if work in queued:
                     continue
                 queued.add(work)
             batch.append(candidate)
 
-    now = instant.isoformat()
-
     def resolve(candidate):
-        identifier, row, work, verify_title, _ = candidate
+        identifier, row, work, verify_title, _, fill_profile = candidate
         try:
-            facts = lookup.resolve(row, previous=records.get(identifier, {}), verify_title=verify_title)
+            facts = lookup.resolve(row, previous=records.get(identifier, {}), verify_title=verify_title, refresh_details=fill_profile)
         except (KeyError, TypeError, ValueError, AttributeError):
             facts = {'title_lookup_failed': True}
         return identifier, row, work, verify_title, facts
@@ -709,6 +784,8 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
                         merged['title_work'] = work
                     if verify_title and not deferred:
                         merged['title_checked_at'] = now
+                    if verify_title:
+                        merged['title_attempted_at'] = now
                     if facts.get('profile'):
                         saved = previous_record.get('profile', {})
                         profile = facts['profile']
@@ -735,6 +812,8 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
     report = {'checked_at': instant.isoformat(), 'looked_up_this_run': updated, 'works': len(films),
               'title_attempts_this_run': title_attempts, 'title_matches_this_run': title_matches,
               'title_deferred_this_run': title_deferred,
+              'award_pages_available': len(awards), 'award_pages_refreshed': refreshed_awards,
+              'award_matches_this_run': len(award_matches),
               'with_douban_title': sum(bool(record.get('title_zh')) for record in available),
               'with_poster': sum(bool(record.get('poster_url')) for record in available),
               'with_artwork': sum(bool(record.get('poster_url') or record.get('artwork_url')) for record in available),
@@ -746,4 +825,4 @@ def refresh_metadata(calendar, events, previous, *, instant=None, limit=80, seco
               'now_showing_works': len(showing),
               'now_showing_with_douban_title': sum(bool(record.get('title_zh')) for record in showing),
               'request_failures': dict(lookup.errors), 'request_failure_reasons': lookup.error_reasons}
-    return {'schema_version': 1, 'report': report, 'records': records}
+    return {'schema_version': 1, 'report': report, 'records': records, 'douban_awards': awards}

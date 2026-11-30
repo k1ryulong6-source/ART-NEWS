@@ -5,6 +5,14 @@ const C = require('../frontend/core.js');
 const demo = JSON.parse(fs.readFileSync(new URL('../data/demo.json', 'file://' + __filename), 'utf8'));
 const prefs = JSON.parse(fs.readFileSync(new URL('../config/preferences.json', 'file://' + __filename), 'utf8'));
 
+test('news grouping keeps recommendation position and prefers an eligible readable copy', () => {
+  const early = {id:'early',news_group:'announcement',headline_ready:false};
+  const separate = {id:'update',headline_ready:true};
+  const readable = {id:'readable',news_group:'announcement',headline_ready:true,article_status:'collected'};
+  assert.deepEqual(C.distinctNews([early,separate,readable]),[readable,separate]);
+  assert.deepEqual(C.distinctNews([early,separate]),[early,separate]);
+});
+
 test('Babel reading uses a stable original-article link and refuses demos, missing bodies and unsafe URLs',()=>{
  const row={id:'live-'+'a'.repeat(24),article_hash:'b'.repeat(64),article_blocks_json:'[{"type":"paragraph","text":"Original body"}]',language:'ja'};
  const url=new URL(C.babelReaderUrl(row));

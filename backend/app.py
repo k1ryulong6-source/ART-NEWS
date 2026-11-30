@@ -100,8 +100,12 @@ def create_app(db_path=None):
         result = store.dataset(mode)
         result["source_status"] = store.source_status()
         from .frontpage import headline_ready
+        from .news_groups import news_groups
+        groups = news_groups(result['content'])
         for row in result['content']:
             row['headline_ready'] = headline_ready(row)
+            if row['id'] in groups:
+                row['news_group'] = groups[row['id']]
         return result
 
     @app.get("/api/content")

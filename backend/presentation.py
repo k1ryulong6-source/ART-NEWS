@@ -3,12 +3,16 @@ import json
 import re
 from .autonomous_translation import machine_ready
 from .frontpage import headline_ready
+from .news_groups import news_groups
 
 
 def browser_snapshot(snapshot):
     content = []
+    groups = news_groups(snapshot.get('content', []))
     for row in snapshot.get('content', []):
         public = dict(row)
+        if row['id'] in groups:
+            public['news_group'] = groups[row['id']]
         public['headline_ready'] = headline_ready(row)
         public['machine_translation_ready'] = bool(machine_ready(row))
         try:

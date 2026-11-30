@@ -51,6 +51,15 @@
   const priorityOf = row => { const value = root.CULTURE_BOOTSTRAP?.priorities?.[row.id]; return value?.source_title === row.title_original ? value : null; };
   const priorityRank = row => Number(priorityOf(row)?.priority?.slice(1) || 2);
   const priorityCompare = (a, b) => { const x=priorityOf(a)||{}, y=priorityOf(b)||{}, importance={high:0,medium:1,normal:2}; return priorityRank(a)-priorityRank(b) || (importance[x.importance]??2)-(importance[y.importance]??2) || (x.due?.days??999)-(y.due?.days??999) || String(b.published_at||'').localeCompare(String(a.published_at||'')); };
+  function distinctNews(rows) {
+    const groups = new Map();
+    const quality = row => Number(headlineReady(row)) * 2 + Number(row.article_status === 'collected');
+    for (const row of rows) {
+      const key = row.news_group || row.id, current = groups.get(key);
+      if (!current || quality(row) > quality(current)) groups.set(key, row);
+    }
+    return [...groups.values()];
+  }
   const articleBlocks = (row, translated = false) => {
     try {
       const blocks = JSON.parse((translated ? (editorialReady(row) ? row.editorial_blocks_json : machineReady(row) ? row.article_translation_json : null) : row.article_blocks_json) || '[]');
@@ -323,7 +332,7 @@
     const encoder = new TextEncoder();
     return lines.map(line => { let parts = [], current = '', size = 0; for (const char of line) { const bytes = encoder.encode(char).length; if (size + bytes > 75) { parts.push(current); current = ' '; size = 1; } current += char; size += bytes; } parts.push(current); return parts.join('\r\n'); }).join('\r\n') + '\r\n';
   }
-  const api = { fetchTimed, bodyPending, needBody, takeWantedBodies, attachBody, setSearchTexts, frontpageRows, babelReaderUrl, sourceText, priorityOf, priorityRank, priorityCompare, editorialReady, headlineReady, machineReady, originalPageUrl, articleBlocks, readerRoute, calendarRoute, parseRoute, displayTitle, readingSummary, safeImageUrl, translatedArticleUrl, channels, kinds, eventTypes, statusNames, evidenceNames, countryLabels, cityCountries, languageLabels, registry, locations, locationLabel, escape, safeUrl, daysBetween, dateLabel, localDate, matches, isCurrentContent, selectToday, eventInstant, timeLabel, eventState, validateImport, calendarFile, calendarEventAllowed };
+  const api = { fetchTimed, bodyPending, needBody, takeWantedBodies, attachBody, setSearchTexts, frontpageRows, distinctNews, babelReaderUrl, sourceText, priorityOf, priorityRank, priorityCompare, editorialReady, headlineReady, machineReady, originalPageUrl, articleBlocks, readerRoute, calendarRoute, parseRoute, displayTitle, readingSummary, safeImageUrl, translatedArticleUrl, channels, kinds, eventTypes, statusNames, evidenceNames, countryLabels, cityCountries, languageLabels, registry, locations, locationLabel, escape, safeUrl, daysBetween, dateLabel, localDate, matches, isCurrentContent, selectToday, eventInstant, timeLabel, eventState, validateImport, calendarFile, calendarEventAllowed };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.CultureCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

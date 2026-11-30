@@ -11,6 +11,7 @@
   const importanceLabels = ['常设展', '常规展', '专题与企划', '重点展'];
   const legacyImportanceBase = [0, 0, 12, 42];
   const phaseOrder = { active: 0, upcoming: 1, unknown: 2, ended: 3, cancelled: 3, postponed: 3, needs_confirmation: 3 };
+  const defaultSort = stage => ['all','active'].includes(stage) ? 'schedule' : 'recommended';
   const activeLimit = 100;
   const logFormat = 'culture-desk-exhibition-log-v1';
   const validId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
@@ -45,7 +46,9 @@
     const importance = recommendation.tier ?? (row.flags?.includes('permanent') ? 0 : 1);
     const importanceScore = recommendation.importance_score
       ?? ((legacyImportanceBase[importance] ?? 0) + (recommendation.programme ?? 0));
-    const firmDates = Number(!row.date_conflict && row.status !== 'tentative' && ageOf(C,row.last_seen,today) <= 14);
+    const age = ageOf(C,row.last_seen,today);
+    const firmDates = Number(!row.date_conflict && row.status !== 'tentative' && age !== null && age <= 14);
+    const venueDates = Number(firmDates && (row.official || recommendation.dates_verified));
     const followed = venues?.has(row.venue_id) || false;
     const followedNew = followed && importance > 0 && !row.related_event && row.status !== 'tentative' && log?.status !== 'visited'
       && (state === 'upcoming' || (state === 'active' && start >= -14));
@@ -55,7 +58,7 @@
     });
     const photoInterest = row.types?.includes('photography') && (preference.interests || []).some(value => value === 'photography' || value === '摄影展' || value === '摄影');
     const personalInterest = Number(log?.status === 'want') * 2 + Number(followedEntity) + Number(Boolean(photoInterest));
-    return { ...row, phase: state, close, start, importance, importanceScore, firmDates, personalInterest, log, followedNew };
+    return { ...row, phase: state, close, start, importance, importanceScore, firmDates, venueDates, personalInterest, log, followedNew };
   }
 
   function groupsWithStatus(items, records, status) {
@@ -72,11 +75,19 @@
     return [...editions.values()];
   }
 
+  function compareSchedule(a,b) {
+    if (a.phase !== b.phase) return phaseOrder[a.phase] - phaseOrder[b.phase];
+    if (a.phase === 'upcoming') return a.start_date.localeCompare(b.start_date);
+    if (a.phase === 'active') return a.end_date.localeCompare(b.end_date);
+    if (a.phase === 'ended') return b.end_date.localeCompare(a.end_date);
+    return 0;
+  }
+
   function compareRecommendation(a,b) {
     const opening = String(a.start_date || '').localeCompare(String(b.start_date || ''));
     return phaseOrder[a.phase] - phaseOrder[b.phase] || b.importanceScore - a.importanceScore || b.importance - a.importance
-      || b.firmDates - a.firmDates || b.personalInterest - a.personalInterest
-      || (a.phase === 'upcoming' ? opening : -opening) || a.id.localeCompare(b.id);
+      || b.firmDates - a.firmDates || b.venueDates - a.venueDates || b.personalInterest - a.personalInterest
+      || compareSchedule(a,b) || -opening || a.id.localeCompare(b.id);
   }
 
   function rank(C, items, records, filters) {
@@ -114,6 +125,10 @@
         }
         if (!importanceOrder && filters.sort === 'new') {
           const date = String(b.first_seen || '').localeCompare(String(a.first_seen || ''));
+          if (date) return date;
+        }
+        if (!importanceOrder && filters.sort === 'schedule') {
+          const date = compareSchedule(a,b);
           if (date) return date;
         }
         if (filters.personal === 'venues' && a.followedNew !== b.followedNew) return Number(b.followedNew) - Number(a.followedNew);
@@ -287,7 +302,7 @@
         <div id="exhibition-filter-panel" class="filter-selects exhibition-selects exhibition-filter-panel"${filtersOpen ? '' : ' hidden'}>${select('scope',scopes,'地区')}
           ${filter.scope !== 'world' ? select('prefecture',[['all','全部地区'],...[...areas.values()].map(a=>[a.code,a.name]),['unknown','地点待确认']],'都道府县') : ''}
           ${select('medium',[['all','全部类型'],...Object.entries(types)],'类型')}${select('stage',sections,'展期',stage)}${select('personal',personal,'个人标签')}
-          ${showImportance ? '' : select('sort',[['recommended','推荐顺序'],['closing','闭展在先'],['new','最近收录']],'排序')}</div></div>
+          ${showImportance ? '' : select('sort',[['recommended','推荐顺序'],['schedule','按展期'],['closing','闭展在先'],['new','最近收录']],'排序')}</div></div>
         ${pending ? '<p class="compact-note" role="status">正在读取日本展览目录…</p>' : failed ? '<p class="compact-note">日本目录暂未载入，以下显示现有活动。 <button class="text-link" data-ex-retry>重试</button></p>' : ''}
         ${followed.length ? `<section class="exhibition-section exhibition-deadlines" data-ui="venue-updates"><div class="section-title exhibition-section-head"><h2>收藏场馆新展</h2><button class="text-link" data-ex-personal="venues">查看全部 ↗</button></div>
           <ul>${followed.slice(0,5).map(r=>`<li data-ex-id="${e(r.id)}"><span>${e(C.dateLabel(r.start_date))} ${r.phase === 'upcoming' ? '开展' : '已开展'}</span><a class="card-title exhibition-title" href="${e(detailHref(r))}">${e(title(r))}</a><span>${e(town(r))}</span></li>`).join('')}</ul></section>` : ''}
@@ -451,7 +466,7 @@
         $('exhibition-filter-panel').hidden = !filtersOpen;
       }
       else if ('exPersonal' in d) personalView(filter.personal === d.exPersonal ? 'all' : d.exPersonal);
-      else if ('exStage' in d) { filter.stage=d.exStage; filter.sort='recommended'; filter.page=1; rerender(); }
+      else if ('exStage' in d) { filter.stage=d.exStage; filter.sort=defaultSort(d.exStage); filter.page=1; rerender(); }
       else if ('exVenue' in d) toggleVenue(d.exVenue);
       else if ('exHide' in d) update(d.exHide,{status:records.get(d.exHide)?.status === 'uninterested' ? null : 'uninterested'});
       else if ('exWant' in d) update(d.exWant,{ status:records.get(d.exWant)?.status === 'want' ? null : 'want' });
@@ -484,6 +499,7 @@
         else {
           filter[field]=input.value;
           if (field === 'scope') filter.prefecture='all';
+          if (field === 'stage') filter.sort=defaultSort(input.value);
           filter.page=1;
           rerender();
         }

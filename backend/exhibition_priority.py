@@ -11,17 +11,7 @@ from .storage import ROOT
 POLICY = ROOT / 'config/exhibition-priority.json'
 SEASONAL_PREFIX = re.compile(r'^(?:(?:春|夏|秋|冬)(?:季)?の)?(?:特別企画展|特別陳列|特別展|企画展|展覧会)[\s:・「『【(\[]*')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
-MAJOR_EXHIBITION_LEVELS = {'rarity': 1, 'curation': 2, 'reach': 1}
-# Each signal describes a programme. Format labels such as 芸術祭 and 企画展 stay in the source data.
-PROGRAMMES = (
-    (3, '国际艺术节或三年展', re.compile(r'国際(?:芸術祭|アートフェスティバル|ビエンナーレ|トリエンナーレ)|international (?:art )?(?:festival|biennale|biennial|triennial)', re.I), {'rarity': 1, 'curation': 1, 'reach': 2}),
-    (3, '开馆纪念展', re.compile(r'開館記念(?:特別)?展(?![\dIVX])', re.I), {'rarity': 2, 'curation': 1, 'reach': 1}),
-    (3, '大型回顾展', re.compile(r'大回顧展|(?:過去最大|大規模).{0,16}回顧展|major retrospective', re.I), MAJOR_EXHIBITION_LEVELS),
-    (2, '回顾展', re.compile(r'回顧展|\bretrospective\b', re.I), {'curation': 2}),
-    (2, '纪念专题', re.compile(r'(?:生誕|没後)\s*[1-9]\d{1,2}\s*周年'), {'curation': 2}),
-    (1, '场馆周年专题', re.compile(r'(?:開館|創立)\s*[1-9]\d*\s*周年記念'), {'curation': 1}),
-    (1, '特别展', re.compile(r'特別展|特別企画展'), {'curation': 1}),
-)
+RETROSPECTIVE = re.compile(r'回顧展|\bretrospective\b', re.I)
 OFFICIAL_INTRO_PROGRAMME = re.compile(
     r'(?:本展(?:覧会)?|この展覧会)[はが][^。！？]{0,140}?'
     r'(?:(?P<retrospective>大回顧展|(?:過去最大|大規模)[^。！？]{0,16}回顧展)'
@@ -119,31 +109,21 @@ def importance_score(scoring, levels, assessment=None):
 def programme_grade(members, evidence, verified, introductions, scoring):
     support = min(2, max(0, len(hosts(evidence)) - 1)) + int(any(item.get('official') for item in evidence) or bool(verified))
     if verified:
-        return {**importance_score(scoring, MAJOR_EXHIBITION_LEVELS, verified.get('assessment')),
+        return {**importance_score(scoring, {'curation': 1}, verified.get('assessment')),
                 'programme': verified.get('programme', 3), 'support': support,
-                'reason': verified['reason'], 'url': verified['url']}
+                'reason': verified['reason'], 'url': verified['url'], 'dates_verified': True}
     result = {'tier': 1, 'programme': 0, 'support': support, 'importance_score': 0}
     if any('permanent' in row.get('flags', ()) for row in members):
         return {**result, 'tier': 0}
-    best = result
-    for strength, label, pattern, levels in PROGRAMMES:
-        matching = [item for item in evidence if pattern.search(edition_text(item.get('title')))]
-        if not matching:
-            continue
-        official = next((item for item in matching if item.get('official')), None)
-        confirmed = bool(official) or len(hosts(matching)) >= 2
-        if strength == 1 and not confirmed:
-            continue
-        score = importance_score(scoring, levels if confirmed else {'curation': min(2, strength)})
-        if score['importance_score'] <= best['importance_score']:
-            continue
-        reason = label + ('，场馆官网确认。' if official else '，多个来源佐证。' if confirmed else '，来源展讯注明。')
-        best = {**result, **score, 'programme': strength, 'reason': reason, 'url': (official or matching[0]).get('url')}
     if confirmed_intro := official_intro_programme(members, introductions):
-        score = importance_score(scoring, MAJOR_EXHIBITION_LEVELS)
-        if score['importance_score'] > best['importance_score']:
-            return {**result, **confirmed_intro, **score}
-    return best
+        return {**result, **confirmed_intro, **importance_score(scoring, {'curation': 2})}
+    matching = [item for item in evidence if RETROSPECTIVE.search(edition_text(item.get('title')))]
+    official = next((item for item in matching if item.get('official')), None)
+    if official or len(hosts(matching)) >= 2:
+        return {**result, **importance_score(scoring, {'curation': 1}), 'programme': 2,
+                'reason': '馆方确认回顾展。' if official else '多个来源确认回顾展。',
+                'url': (official or matching[0]).get('url')}
+    return result
 
 
 def add_recommendations(items, policy=None, *, introductions=None):

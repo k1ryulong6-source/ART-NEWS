@@ -45,12 +45,24 @@ test('top 100 fills the ranking in importance order and the upcoming ranking has
   assert.equal(X.rank(C,all,new Map(),filters).length,114);
 });
 
-test('format words and closing soon do not determine recommendation grades or order', () => {
+test('closing date breaks a tie without changing importance or tiers', () => {
   const older = row('older',{flags:['festival','special'],start_date:'2026-09-01',end_date:'2026-11-26'});
   const recent = row('recent',{start_date:'2026-11-24'});
   const ranked = X.rank(C,[older,recent],new Map(),{...filters,stage:'top'});
-  assert.deepEqual(ranked.map(r=>[r.id,r.importance]),[['recent',1],['older',1]]);
+  assert.deepEqual(ranked.map(r=>[r.id,r.importance]),[['older',1],['recent',1]]);
   assert.deepEqual(X.rank(C,[older,recent],new Map(),{...filters,stage:'closing'}).map(r=>r.id),['older']);
+});
+
+test('the full exhibition list can browse by closing and opening dates independently of the recommendation', () => {
+  const soon = row('earliest-close',{end_date:'2026-11-26'});
+  const importantShow = row('important',{recommendation:important});
+  const later = row('later',{start_date:'2026-12-02',end_date:'2026-12-03',recommendation:important});
+  const next = row('next',{start_date:'2026-11-29',end_date:'2027-01-01'});
+  const items = [importantShow,later,next,soon];
+  assert.deepEqual(X.rank(C,items,new Map(),{...filters,sort:'schedule'}).map(r=>r.id),
+    ['earliest-close','important','next','later']);
+  assert.deepEqual(X.rank(C,items,new Map(),{...filters,stage:'top',sort:'schedule'}).map(r=>r.id),
+    ['important','earliest-close']);
 });
 
 test('programme priority wins and extra directory listings do not move an exhibition up', () => {

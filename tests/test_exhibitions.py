@@ -145,33 +145,35 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(items['variant']['recommendation']['tier'], 1)
         self.assertEqual([source['url'] for source in items['variant']['related_sources']], ['https://other.example/show'])
 
-    def test_programme_evidence_requires_a_matching_claim_from_independent_sources_for_the_top_tier(self):
+    def test_festival_label_and_syndication_do_not_establish_importance(self):
         title = '北湾国際芸術祭 2027'
         source = {'title': title, 'url': 'https://www.directory.example/1', 'official': False}
         row = {'id': 'festival', 'title_original': title, 'evidence': [source]}
         add_recommendations({'festival': row})
-        self.assertEqual(row['recommendation']['tier'], 2)
+        self.assertEqual(row['recommendation']['importance_score'], 0)
         row['evidence'] += [{**source, 'url': 'https://directory.example/2'},
                             {**source, 'title': '芸術祭', 'url': 'https://other.example/1'}]
         add_recommendations({'festival': row})
-        self.assertEqual(row['recommendation']['tier'], 2)
+        self.assertEqual(row['recommendation']['importance_score'], 0)
         row['evidence'].append({**source, 'url': 'https://another.example/1'})
         add_recommendations({'festival': row})
-        self.assertEqual(row['recommendation']['tier'], 3)
+        self.assertEqual(row['recommendation']['importance_score'], 0)
 
     def test_verified_programme_applies_to_its_reviewed_dates(self):
         row = {'id': 'survey', 'title_original': '展覧会', 'start_date': '2026-11-01', 'end_date': '2026-11-30'}
         policy = {'verified_programmes': [{'ids': ['survey'], 'url': 'https://museum.example/programme',
                   'start_date': row['start_date'], 'end_date': row['end_date'], 'programme': 4,
+                  'assessment': {axis: {'level': 2, 'reason': '本届节目资料。'} for axis in ('rarity', 'curation', 'reach')},
                   'reason': '主办方确认馆藏联展。'}], 'related_events': []}
         add_recommendations({'survey': row}, policy)
         self.assertEqual(row['recommendation']['tier'], 3)
         self.assertEqual(row['recommendation']['programme'], 4)
+        self.assertTrue(row['recommendation']['dates_verified'])
         row['end_date'] = '2027-01-20'
         add_recommendations({'survey': row}, policy)
         self.assertEqual(row['recommendation']['tier'], 1)
 
-    def test_confirmed_anniversary_title_carries_programme_evidence(self):
+    def test_confirmed_anniversary_title_adds_no_importance_points(self):
         title = '美術館開館100周年記念 夢の風景'
         source = {'title': title, 'url': 'https://directory.example/exhibition', 'official': False}
         row = {'id': 'anniversary', 'title_original': title, 'evidence': [source]}
@@ -179,10 +181,10 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(row['recommendation']['tier'], 1)
         row['evidence'].append({**source, 'url': 'https://museum.example/exhibition', 'official': True})
         add_recommendations({'anniversary': row})
-        self.assertEqual(row['recommendation']['tier'], 2)
-        self.assertEqual(row['recommendation']['programme'], 1)
+        self.assertEqual(row['recommendation']['tier'], 1)
+        self.assertEqual(row['recommendation']['importance_score'], 0)
 
-    def test_current_official_introduction_can_confirm_a_major_programme(self):
+    def test_current_official_introduction_confirms_only_the_curatorial_scope(self):
         url = 'https://museum.example/exhibitions/okada'
         source = {'url': url, 'source': 'test-museum', 'title': '幻の馬', 'official': True}
         row = {'id': 'photo-show', 'title_original': source['title'], 'evidence': [source]}
@@ -190,7 +192,8 @@ class ExhibitionInventoryTests(unittest.TestCase):
                  'paragraphs': ['集大成となる本展は、東京の美術館で開催する初の大規模展です。']}
         public = public_items({'items': [row]}, details={'entries': {row['id']: intro}})
         recommendation = public[row['id']]['recommendation']
-        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (3, 45))
+        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (2, 23))
+        self.assertEqual([item['level'] for item in recommendation['importance_assessment']], [0, 2, 0])
         self.assertEqual(recommendation['url'], url)
         self.assertEqual(recommendation['reason'], '首次大型展览，场馆本届展览介绍确认。')
 
@@ -220,7 +223,7 @@ class ExhibitionInventoryTests(unittest.TestCase):
         major = {'url': url, 'source': source['source'], 'status': 'introduction',
                  'paragraphs': ['本展は、待望の大回顧展です。']}
         cases = {
-            'current major': (source, major, 3),
+            'current retrospective': (source, major, 2),
             'previous show': (source, {**major, 'paragraphs': ['本展は、2018年の大回顧展で出版された資料を展示します。']}, 1),
             'first at this venue': (source, {**major, 'paragraphs': ['本展は、当ギャラリーで初の個展です。']}, 1),
             'association with a festival': (source, {**major, 'paragraphs': ['恵比寿映像祭は、国内最大規模の国際フェスティヴァルです。']}, 1),

@@ -29,6 +29,49 @@ class ExhibitionSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exhibition_detail_not_public'):
             parse_detail('<script type="application/ld+json">{"isAccessibleForFree": false}</script>' + html, entry)
 
+    def test_national_art_center_keeps_curatorial_sections_and_captions(self):
+        entry = {'source': 'national-art-center', 'url': 'https://www.nact.jp/exhibition_special/2026/example/'}
+        header = '<header><div class="outline"><p>カレンダー</p></div></header>'
+        footer = '<footer><div class="outline"><p>公募展示室の貸出</p><p>プライバシーポリシー</p></div></footer>'
+        main = '''<main><div id="contents" class="outline">
+        <div class="title"><h2>展覧会タイトル</h2></div>
+        <p>本展は近代の街頭広告を題材に、当時の印刷文化が広まった経緯を作品からたどります。</p>
+        <div class="advertisement"><p>スポンサーのキャンペーン</p></div>
+        <table class="arts"><tr><td><p>《街頭風景》1912年、石版画</p></td></tr></table>
+        <figure><figcaption>第2章の展示風景</figcaption></figure>
+        <p class="lnk3 icon"><a href="/more/">展覧会公式ウェブサイト</a></p>
+        <div class="acc_list">
+          <section class="acc_box"><a><h2>チケット・観覧料</h2></a><p>チケットの購入</p></section>
+          <section class="acc_box"><a><h2>展示構成</h2></a><h3>第1章</h3><p>色彩の変化を比較します。</p></section>
+          <section class="acc_box"><a><h2>開館20 周年記念情報</h2></a><p>記念商品のご案内</p></section>
+        </div>
+        <h2>関連イベント</h2><ul class="main_box"><li><p>講演会の申込み</p></li></ul>
+        <footer><p>ウェブアクセシビリティ</p></footer>
+        </div></main>'''
+        self.assertEqual(parse_detail(header + main + footer, entry)['paragraphs'], [
+            '本展は近代の街頭広告を題材に、当時の印刷文化が広まった経緯を作品からたどります。',
+            '《街頭風景》1912年、石版画', '第2章の展示風景', '展示構成', '第1章', '色彩の変化を比較します。',
+        ])
+        with self.assertRaisesRegex(ValueError, 'exhibition_intro_structure_changed'):
+            parse_detail(header + footer, entry)
+
+    def test_tokyo_art_beat_keeps_intro_before_separate_related_events(self):
+        entry = {'source': 'tokyo-art-beat', 'url': 'https://www.tokyoartbeat.com/events/-/example', 'title': '作品展'}
+        first = '美術家が収集した写真と手紙から、街に残る記憶をたどります。関連イベントも開催されます。'
+        second = '日常と作品の関係を考えます。'
+        key = json.dumps({'name': 'EventDetail', 'props': {'slug': 'example'}})
+        record = {'slug': 'example', 'eventName': entry['title'],
+                  'description': f'{first}\n{second}\n[関連イベント]\nトークショー\n出席の予約'}
+        payload = {'props': {'pageProps': {'fallback': {key: {'data': [record]}}}}}
+
+        def page():
+            return '<script id="__NEXT_DATA__">' + json.dumps(payload) + '</script>'
+
+        self.assertEqual(parse_detail(page(), entry)['paragraphs'], [first, second])
+        record['description'] = '[関連イベント]\n' + 'トークショーの出演者と予約の詳細。' * 4
+        with self.assertRaisesRegex(ValueError, 'exhibition_intro_unavailable'):
+            parse_detail(page(), entry)
+
     def test_dates_keep_unpublished_year_and_ambiguous_rollover_unknown(self):
         self.assertEqual(date_range('2026年11月25日（水）〜12月13日（日）'), ('2026-11-25', '2026-12-13'))
         self.assertEqual(date_range('2026年12月12日[土]–27日[日]'), ('2026-12-12', '2026-12-27'))

@@ -17,7 +17,7 @@ INTRO_SCOPES = {
     'artexhibition': 'main article.main-content',
     'internet-museum': '.l-mainOverview .c-body_text',
     'tokyo-photo-museum': '.exhibition_box5',
-    'national-art-center': '.outline',
+    'national-art-center': 'main > #contents.outline',
     'hokkaido-modern': '.article-wrap .element_grp_text',
     'aomori-museum': '.js-articleBody .moduleBody',
     'yokohama-museum': '.overviewBox',
@@ -29,7 +29,15 @@ INTRO_SCOPES = {
     'hiroshima-moca': 'main .textblock, .overview .textblock',
     'tokushima-modern': '.text-beginning > div',
 }
-NOISE = 'script,style,nav,aside,form,button,table,.main-content-header,.main-content-footer,.exhibition-detail,.official,.related,.share'
+NOISE = (
+    'script,style,noscript,nav,aside,footer,form,button,iframe,[role="navigation"],[role="contentinfo"],'
+    '.main-content-header,.main-content-footer,.exhibition-detail,.official,.related,.related-articles,'
+    '.share,.share-buttons,.social-share,.advertisement,.ad-container,.newsletter'
+)
+NACT_NON_BODY_SECTIONS = {
+    '開催概要', 'チケット・観覧料', '日時指定券の販売について', '作品リスト', '作品リスト/展覧会カタログ',
+    'ジュニアガイド', '関連イベント', '関連イベントレポート', '関連図書',
+}
 
 
 def read_details(path=DETAILS):
@@ -77,16 +85,45 @@ def _paragraphs(value):
     return parts, 'introduction'
 
 
-def _scope_lines(scope):
+def tab_intro_lines(lines):
+    """Tokyo Art Beat appends a separate programme under a literal heading."""
+    for line in lines:
+        if line.strip() == '[関連イベント]':
+            break
+        yield line
+
+
+def _nact_body(scope):
+    for section in scope.select('.acc_list > .acc_box'):
+        heading = section.select_one(':scope > a > h2')
+        title = ''.join(heading.get_text().split()) if heading else ''
+        if title in NACT_NON_BODY_SECTIONS or re.fullmatch(r'開館\d+周年記念情報', title):
+            section.decompose()
+    for heading in scope.select(':scope > h2'):
+        if heading.get_text(strip=True) == '関連イベント':
+            listing = heading.find_next_sibling()
+            if listing and listing.name == 'ul' and 'main_box' in listing.get('class', []):
+                listing.decompose()
+            heading.decompose()
+
+
+def _scope_lines(scope, source):
     from bs4 import NavigableString, Tag
-    for tag in scope.select(NOISE):
+    blocks = ['p', 'blockquote']
+    noise = NOISE + ',table'
+    if source == 'national-art-center':
+        _nact_body(scope)
+        blocks += ['h2', 'h3', 'h4']
+        noise = NOISE + ',table:not(.arts),:scope > .title,p.lnk3'
+    for tag in scope.select(noise):
         if tag.parent:
             tag.decompose()
     # Some public descriptions are divs with line breaks instead of paragraphs.
-    if not scope.select_one('p, blockquote'):
+    if not scope.select_one(','.join(blocks)):
         for br in scope.find_all('br'):
             br.replace_with('\n')
         return scope.get_text().splitlines()
+    blocks.append('figcaption')
     # Keep text on either side of nested paragraphs in malformed publisher markup.
     lines, parts = [], []
     current = None
@@ -96,7 +133,7 @@ def _scope_lines(scope):
                 lines.append(' '.join(parts))
                 parts = []
         elif type(node) is NavigableString and node.strip():
-            block = node.find_parent(['p', 'blockquote'])
+            block = node.find_parent(blocks)
             if block is None:
                 continue
             if block is not current and parts:
@@ -125,7 +162,7 @@ def parse_detail(payload, evidence):
         if not row or query.get('slug') != slug or clean(row.get('eventName')) != evidence['title']:
             raise ValueError('detail_identity_changed')
         intro = row.get('description')
-        paragraphs, status = _paragraphs(intro.splitlines() if isinstance(intro, str) else [])
+        paragraphs, status = _paragraphs(tab_intro_lines(intro.splitlines()) if isinstance(intro, str) else [])
         poster = ((row.get('imageposter') or {}).get('fields') or {}).get('file') or {}
         image = linked_url(url, poster.get('url'))
         official = linked_url(url, row.get('showsWebpage'))
@@ -146,7 +183,7 @@ def parse_detail(payload, evidence):
             image = linked_url(url, meta.get('content'))
         official_link = soup.select_one('main article .official a[href]') if source == 'artexhibition' else None
         official = linked_url(url, official_link['href']) if official_link else None
-        paragraphs, status = _paragraphs(line for scope in scopes for line in _scope_lines(scope))
+        paragraphs, status = _paragraphs(line for scope in scopes for line in _scope_lines(scope, source))
     if not paragraphs or sum(len(line) for line in paragraphs) < 35:
         raise ValueError('exhibition_intro_unavailable')
     return {'status': status, 'paragraphs': paragraphs, 'image': image, 'official_url': official,

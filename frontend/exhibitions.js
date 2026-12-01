@@ -338,7 +338,14 @@
         return link ? `<li><a href="${e(link)}" target="_blank" rel="noopener noreferrer">${e(label)}${item.official ? ' · 场馆官网' : ''} ↗</a><span>${e(item.date_text)}</span></li>` : '';
       }).join('');
       const paragraphs = Array.isArray(description.paragraphs) ? description.paragraphs.filter(text => typeof text === 'string' && text.trim()) : [];
-      const blocks = paragraphs.map(text=>({type:'paragraph',text}));
+      const body = Array.isArray(description.blocks) ? description.blocks.flatMap(block => {
+        if (block?.type === 'image') {
+          const url = C.safeImageUrl(block.url);
+          return url ? [{type:'image',url,alt:block.alt,caption:block.caption,credit:source}] : [];
+        }
+        return block?.type === 'paragraph' && typeof block.text === 'string' ? [{type:'paragraph',text:block.text}] : [];
+      }) : [];
+      const blocks = body.length ? body : paragraphs.map(text=>({type:'paragraph',text}));
       const language = description.language || (paragraphs.length ? 'ja' : '');
       const shownTitle = tab === 'original' ? row.title_original || title(row) : title(row);
       const save = `<button class="text-link reader-save" data-ex-favorite="${e(id)}" aria-pressed="${Boolean(record?.favorite)}">${record?.favorite ? '★ 已收藏展览' : '☆ 收藏展览'}</button>`;

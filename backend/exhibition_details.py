@@ -12,6 +12,7 @@ from .storage import ROOT
 
 DETAILS = ROOT / 'data/exhibition-details.json'
 MAX_INTRO = 24000
+BODY_MEDIA_VERSION = 1
 SOURCE_ORDER = {'artexhibition': 0, 'tokyo-art-beat': 1, 'internet-museum': 2}
 INTRO_SCOPES = {
     'artexhibition': 'main article.main-content',
@@ -30,14 +31,16 @@ INTRO_SCOPES = {
     'tokushima-modern': '.text-beginning > div',
 }
 NOISE = (
-    'script,style,noscript,nav,aside,footer,form,button,iframe,[role="navigation"],[role="contentinfo"],'
+    'script,style,noscript,nav,aside,footer,button,iframe,[role="navigation"],[role="contentinfo"],'
     '.main-content-header,.main-content-footer,.exhibition-detail,.official,.related,.related-articles,'
-    '.share,.share-buttons,.social-share,.advertisement,.ad-container,.newsletter'
+    '.share,.share-buttons,.social-share,.advertisement,.ad,.ads,.ad-container,[data-ad-slot],.newsletter,.promo,.sponsors'
 )
 NACT_NON_BODY_SECTIONS = {
     '開催概要', 'チケット・観覧料', '日時指定券の販売について', '作品リスト', '作品リスト/展覧会カタログ',
     'ジュニアガイド', '関連イベント', '関連イベントレポート', '関連図書',
 }
+AD_CAPTION = re.compile(r'(?:広告|スポンサー広告|Sponsored|Advertisement)(?:\s*[:：・]|$)', re.I)
+IMAGE_EXTENSION = re.compile(r'\.(?:avif|gif|jpe?g|png|webp)$', re.I)
 
 
 def read_details(path=DETAILS):
@@ -71,18 +74,25 @@ def pick_intro(item, data):
     return {'status': 'missing'}
 
 
-def _paragraphs(value):
-    parts, seen, size = [], set(), 0
-    for line in value:
-        line = ' '.join(line.split())
-        if not line or line in seen:
+def _intro_content(value):
+    parts, blocks, seen, images, size = [], [], set(), set(), 0
+    for entry in value:
+        is_image = isinstance(entry, dict)
+        line = ' '.join((entry['caption'] if is_image else entry).split())
+        if not line or (is_image and (entry['url'], line) in images) or (not is_image and line in seen):
             continue
         if size + len(line) > MAX_INTRO:
-            return parts, 'excerpt'
-        seen.add(line)
-        parts.append(line)
+            return parts, blocks if images else [], 'excerpt'
+        if line not in seen:
+            parts.append(line)
+            seen.add(line)
+        if is_image:
+            blocks.append(entry)
+            images.add((entry['url'], line))
+        else:
+            blocks.append({'type': 'paragraph', 'text': line})
         size += len(line)
-    return parts, 'introduction'
+    return parts, blocks if images else [], 'introduction'
 
 
 def tab_intro_lines(lines):
@@ -107,19 +117,70 @@ def _nact_body(scope):
             heading.decompose()
 
 
-def _scope_lines(scope, source):
+def _captioned_images(scope, url, source, cover):
+    from .exhibition_sources import linked_url
+
+    media, captions = {}, set()
+    for image in scope.find_all('img'):
+        src = linked_url(url, image.get('data-src') or image.get('data-lazy-src') or image.get('src'))
+        if not src or src == cover or any((image.get(key) or '').isdigit() and int(image[key]) < 60 for key in ('width', 'height')):
+            continue
+        link = image.find_parent('a', href=True)
+        if link and link['href'] != '#':
+            target = linked_url(url, link['href'])
+            if target != src and (not target or not IMAGE_EXTENSION.search(urlsplit(target).path)):
+                continue
+        figure = image.find_parent('figure')
+        art_caption = figure.find('figcaption') if figure and len(figure.find_all('img', limit=2)) == 1 else None
+        if not art_caption and source == 'national-art-center':
+            if image.find_parent(class_='main_v'):
+                continue
+            carrier = image.find_parent(['p', 'form']) or image
+            sibling = carrier.find_next_sibling()
+            while sibling and sibling.name == 'br':
+                sibling = sibling.find_next_sibling()
+            if sibling and sibling.name == 'p' and (sibling.select_one('.caption')
+                                                    or 'caption' in sibling.get('class', []) or '©' in sibling.get_text()):
+                art_caption = sibling
+            # The museum's album-cover montage puts the item list and credits in the adjacent column.
+            column = carrier.parent
+            if not sibling and column.name == 'section' and 'clm2' in column.parent.get('class', []):
+                adjacent = column.find_next_sibling('section')
+                credit = adjacent.find_all('p', recursive=False)[-1:] if adjacent else []
+                if credit and credit[0].get_text(strip=True).startswith(('ジャケット写真提供:', 'ジャケット写真提供：')):
+                    art_caption = adjacent
+        if art_caption is None or id(art_caption) in captions:
+            continue
+        caption = ' '.join(art_caption.get_text(' ', strip=True).split())
+        if not caption or AD_CAPTION.match(caption):
+            continue
+        alt = ' '.join(image.get('alt', '').split())
+        if not alt or IMAGE_EXTENSION.search(alt):
+            alt = caption.split('©', 1)[0].strip()
+        media[id(image)] = {'type': 'image', 'url': src, 'caption': caption, 'alt': alt}
+        captions.add(id(art_caption))
+    return media, captions
+
+
+def _scope_content(scope, source, url, cover):
     from bs4 import NavigableString, Tag
     blocks = ['p', 'blockquote']
-    noise = NOISE + ',table'
+    noise = NOISE + ',form,table'
     if source == 'national-art-center':
         _nact_body(scope)
         blocks += ['h2', 'h3', 'h4']
-        noise = NOISE + ',table:not(.arts),:scope > .title,p.lnk3'
+        noise = NOISE + ',form:not(.mt-enclosure.mt-enclosure-image),table:not(.arts),:scope > .title,p.lnk3'
     for tag in scope.select(noise):
         if tag.parent:
             tag.decompose()
+    for figure in scope.find_all('figure'):
+        caption = figure.find('figcaption')
+        if caption and AD_CAPTION.match(caption.get_text(' ', strip=True)):
+            figure.decompose()
     # Some public descriptions are divs with line breaks instead of paragraphs.
-    if not scope.select_one(','.join(blocks)):
+    media, captions = _captioned_images(scope, url, source, cover)
+    plain = not scope.select_one(','.join(blocks))
+    if plain and not media:
         for br in scope.find_all('br'):
             br.replace_with('\n')
         return scope.get_text().splitlines()
@@ -128,13 +189,18 @@ def _scope_lines(scope, source):
     lines, parts = [], []
     current = None
     for node in scope.descendants:
-        if isinstance(node, Tag) and node.name == 'br':
+        if id(node) in media:
+            if parts:
+                lines.append(' '.join(parts))
+                parts = []
+            lines.append(media[id(node)])
+        elif isinstance(node, Tag) and node.name == 'br':
             if parts:
                 lines.append(' '.join(parts))
                 parts = []
         elif type(node) is NavigableString and node.strip():
-            block = node.find_parent(blocks)
-            if block is None:
+            block = scope if plain else node.find_parent(blocks)
+            if block is None or any(id(parent) in captions for parent in node.parents):
                 continue
             if block is not current and parts:
                 lines.append(' '.join(parts))
@@ -151,6 +217,7 @@ def parse_detail(payload, evidence):
     from .exhibition_sources import clean, linked_url, node_text
     from .japanese_art import next_fallback
     source, url = evidence['source'], evidence['url']
+    body = {}
     soup = BeautifulSoup(payload, 'html.parser')
     for script in soup.select('script[type="application/ld+json"]'):
         if re.search(r'"isAccessibleForFree"\s*:\s*(?:false|"false")', script.get_text(), re.I):
@@ -162,7 +229,7 @@ def parse_detail(payload, evidence):
         if not row or query.get('slug') != slug or clean(row.get('eventName')) != evidence['title']:
             raise ValueError('detail_identity_changed')
         intro = row.get('description')
-        paragraphs, status = _paragraphs(tab_intro_lines(intro.splitlines()) if isinstance(intro, str) else [])
+        paragraphs, _, status = _intro_content(tab_intro_lines(intro.splitlines()) if isinstance(intro, str) else [])
         poster = ((row.get('imageposter') or {}).get('fields') or {}).get('file') or {}
         image = linked_url(url, poster.get('url'))
         official = linked_url(url, row.get('showsWebpage'))
@@ -183,11 +250,14 @@ def parse_detail(payload, evidence):
             image = linked_url(url, meta.get('content'))
         official_link = soup.select_one('main article .official a[href]') if source == 'artexhibition' else None
         official = linked_url(url, official_link['href']) if official_link else None
-        paragraphs, status = _paragraphs(line for scope in scopes for line in _scope_lines(scope, source))
-    if not paragraphs or sum(len(line) for line in paragraphs) < 35:
+        paragraphs, blocks, status = _intro_content(part for scope in scopes for part in _scope_content(scope, source, url, image))
+        body = {'body_media_version': BODY_MEDIA_VERSION}
+        if blocks:
+            body['blocks'] = blocks
+    if not paragraphs or (not body.get('blocks') and sum(map(len, paragraphs)) < 35):
         raise ValueError('exhibition_intro_unavailable')
     return {'status': status, 'paragraphs': paragraphs, 'image': image, 'official_url': official,
-            'url': url, 'source': source, 'language': 'ja'}
+            'url': url, 'source': source, 'language': 'ja', **body}
 
 
 def _candidate_plan(items, entries, today, instant, limit, per_host):
@@ -198,13 +268,19 @@ def _candidate_plan(items, entries, today, instant, limit, per_host):
         significant = bool(set(item.get('flags', [])) & {'festival', 'retrospective', 'milestone', 'special'})
         return not active, not (approaching or significant), not item.get('official'), start or '9999', item['id']
     jobs = defaultdict(deque)
+    upgrades = defaultdict(list)
+    upgrade_limit = limit // 5
     used = defaultdict(int)
     for item in sorted(items, key=order):
         current = entries.get(item['id'], {})
-        if current.get('status') == 'introduction' and pick_intro(item, entries).get('status') == 'introduction':
+        backfill = current.get('status') == 'introduction' and pick_intro(item, entries).get('status') == 'introduction'
+        if backfill and (not upgrade_limit or current.get('source') not in INTRO_SCOPES
+                         or current.get('body_media_version') == BODY_MEDIA_VERSION):
             continue
         attempted = current.get('failed', {})
         for source in sorted(item.get('evidence', []), key=source_order):
+            if backfill and source['url'] != current['url']:
+                continue
             if source['source'] not in INTRO_SCOPES and source['source'] != 'tokyo-art-beat':
                 continue
             host = urlsplit(source['url']).hostname
@@ -214,10 +290,15 @@ def _candidate_plan(items, entries, today, instant, limit, per_host):
             if failed_at and datetime.fromisoformat(failed_at) + timedelta(days=5) > instant:
                 continue
             if used[host] < per_host:
-                jobs[host].append((item['id'], source))
+                if backfill:
+                    upgrades[host].append((item['id'], source))
+                    upgrade_limit -= 1
+                    limit -= 1
+                else:
+                    jobs[host].append((item['id'], source))
                 used[host] += 1
                 break
-    selected = defaultdict(list)
+    selected = upgrades
     while jobs and limit:
         for host in list(jobs):
             if not limit:

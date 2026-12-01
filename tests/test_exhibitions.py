@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from backend.exhibition_assets import compact_list, detail_view, public_items, venue_reference
 from backend.exhibition_priority import add_recommendations
-from backend.exhibition_details import parse_detail, pick_intro
+from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro
 from backend.exhibition_sources import date_range, museum_scan, observation, parse_official, tab_scan
 from backend.exhibitions import config, merge_observations
 
@@ -54,6 +54,71 @@ class ExhibitionSourcesTests(unittest.TestCase):
         ])
         with self.assertRaisesRegex(ValueError, 'exhibition_intro_structure_changed'):
             parse_detail(header + footer, entry)
+
+    def test_national_art_center_pairs_artwork_with_its_full_caption(self):
+        entry = {'source': 'national-art-center', 'url': 'https://www.nact.jp/exhibition_special/2026/example/'}
+        html = '''<main><div id="contents" class="outline">
+          <p>本展はルネサンス期の芸術家が肖像画に表した人間の個性に注目します。</p>
+          <div class="main_v"><img src="/poster.jpg"></div>
+          <table class="arts"><tr><td>
+            <form class="mt-enclosure mt-enclosure-image"><img alt="file.jpg" src="../../media/artwork.jpg"></form>
+            <br><p><span class="caption">女性の肖像<br>1490–1497年頃　油彩／板　63.5 × 44.5 cm</span><br>© Michel Urtado</p>
+            <p>後期展示</p>
+          </td></tr></table>
+          <section><p>作品を比較して制作技法の特徴を紹介します。</p>
+            <p><img src="../../media/detail.jpg"></p><p>特別展示の作品写真 © 国立新美術館</p></section>
+          <div class="promo"><figure><img src="/promo.jpg"><figcaption>特設ショップ</figcaption></figure></div>
+          <div class="acc_list"><section class="acc_box"><a><h2>ジュニアガイド</h2></a>
+            <figure><img src="/guide.jpg"><figcaption>ダウンロード用ガイド</figcaption></figure>
+          </section></div>
+        </div></main>'''
+        result = parse_detail(html, entry)
+        blocks = result['blocks']
+        self.assertEqual([block['type'] for block in blocks], ['paragraph', 'image', 'paragraph', 'paragraph', 'image'])
+        self.assertEqual([block['url'] for block in blocks if block['type'] == 'image'], [
+            'https://www.nact.jp/exhibition_special/media/artwork.jpg',
+            'https://www.nact.jp/exhibition_special/media/detail.jpg',
+        ])
+        self.assertEqual(blocks[1]['caption'], '女性の肖像 1490–1497年頃 油彩／板 63.5 × 44.5 cm © Michel Urtado')
+        self.assertEqual(blocks[2]['text'], '後期展示')
+        self.assertEqual(result['paragraphs'].count(blocks[1]['caption']), 1)
+
+    def test_exhibition_retains_captioned_body_figure_after_excluding_advertising(self):
+        entry = {'source': 'artexhibition', 'url': 'https://artexhibition.jp/exhibitions/20261201-AEJ1/', 'title': '作品展'}
+        html = '''<main><article class="main-content">
+          <figure class="eyecatch"><img src="/poster.jpg"><figcaption>表紙</figcaption></figure>
+          <div>展示の企画が始まった背景。<br>広告を題材にした作品も展示されます。</div>
+          <figure><a href="/photo-large.jpg"><img data-src="/photo.jpg"></a><figcaption>展示風景 © 作家</figcaption></figure>
+          <figure><img src="/sponsored.jpg"><figcaption>広告：スポンサーの告知</figcaption></figure>
+          <figure data-ad-slot="1"><img src="/banner.jpg"><figcaption>お知らせ</figcaption></figure>
+          <img src="/unlabelled-banner.jpg">
+        </article></main>'''
+        result = parse_detail(html, entry)
+        self.assertEqual([block['url'] for block in result['blocks'] if block['type'] == 'image'], ['https://artexhibition.jp/photo.jpg'])
+        self.assertIn('広告を題材にした作品も展示されます。', result['paragraphs'])
+        self.assertNotIn('広告：スポンサーの告知', result['paragraphs'])
+        self.assertNotIn('お知らせ', result['paragraphs'])
+        self.assertEqual(result['body_media_version'], BODY_MEDIA_VERSION)
+
+    def test_media_backfill_is_bounded_and_only_uses_the_same_html_source(self):
+        today = '2026-12-01'
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        items, saved = [], {}
+        for index in range(11):
+            identifier = str(index)
+            source = 'tokyo-art-beat' if index == 6 else 'artexhibition'
+            url = f'https://example.org/{index}'
+            evidence = [{'source': source, 'url': url, 'official': False},
+                        {'source': 'national-art-center', 'url': f'https://example.jp/{index}', 'official': True}]
+            items.append({'id': identifier, 'start_date': today, 'end_date': today, 'evidence': evidence})
+            if index < 7:
+                saved[identifier] = {'status': 'introduction', 'paragraphs': ['本文'], 'url': url, 'source': source}
+        for index in ('0', '1', '2', '3'):
+            saved[index]['body_media_version'] = BODY_MEDIA_VERSION
+        jobs = _candidate_plan(items, saved, today, now, limit=5, per_host=3)
+        self.assertEqual([(i, ev['url']) for i, ev in jobs['example.org'] if i in saved], [('4', 'https://example.org/4')])
+        self.assertEqual(sum(map(len, jobs.values())), 5)
+        self.assertTrue(all(len(rows) <= 3 for rows in jobs.values()))
 
     def test_tokyo_art_beat_keeps_intro_before_separate_related_events(self):
         entry = {'source': 'tokyo-art-beat', 'url': 'https://www.tokyoartbeat.com/events/-/example', 'title': '作品展'}

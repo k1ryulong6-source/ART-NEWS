@@ -38,4 +38,6 @@
 
 展览正文按各来源的内容容器提取。国立新美術館保留策展章节、作家资料与图注，移除页面导航、页脚、购票及推广区。Tokyo Art Beat 的独立配套活动清单从展览介绍中剔除。所接来源只有活动清单时，详情会保留展期资料及来源链接，并标明暂无公开展览介绍。
 
+正文内有可核实图注的作品图及展场照保留在原位置，配上馆方给出的著录和署名。旧 HTML 介绍每批使用至多五分之一的采集名额，按原链接补查配图。封面图和正文作品图分别取用。
+
 `config/exhibitions-jp.json` 管理公开目录、地区表、场馆页和别名。`python scripts/collect_exhibitions.py` 更新 `data/exhibitions-jp.json`。`python scripts/collect_exhibition_details.py` 按近期闭展、重要展与场馆官网优先补 `data/exhibition-details.json`，失败的来源 URL 五天后可再尝试。美術展ナビ的 `/exhibitions/` 提供展讯，`/topics/` 继续提供新闻。独立 GitHub Actions 按东京 06:20 和 18:20 调度，分站限流，跨站并行，发布展览、正文和覆盖报告。便携单文件预览内联展览和已取得的介绍，本地 FastAPI 同样支持独立目录及单场地址。

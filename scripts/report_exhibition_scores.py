@@ -49,7 +49,7 @@ def reports(day, directory):
         for row in active:
             rec=row['recommendation']
             v,p,a,m=[x['points'] for x in rec['importance_assessment']]
-            writer.writerow([row['id'],row['title_original'],row.get('venue'),rec['group'],v,p,a,m,
+            writer.writerow([row['id'],row['title_original'],row.get('venue'),rec['venue_tier'],v,p,a,m,
                              rec['importance_score'],'是' if rec['provisional'] else '否',len(rec['reports'])])
             counters[rec['group']] += 1
             counters['artist_auto'] += a > 0

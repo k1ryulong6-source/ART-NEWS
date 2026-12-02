@@ -53,6 +53,34 @@ test('closing date breaks a tie without changing importance or tiers', () => {
   assert.deepEqual(X.rank(C,[older,recent],new Map(),{...filters,stage:'closing'}).map(r=>r.id),['older']);
 });
 
+test('recommendations limit each venue in the first 24 positions and preserve deferred shows', () => {
+  const score = (n, group='worth') => ({tier:2,importance_score:n,group});
+  const crowded = Array.from({length:7},(_,i)=>row(`shared-${i}`,{venue:'同馆',recommendation:score(59-i)}));
+  const other = Array.from({length:24},(_,i)=>row(`other-${i}`,{recommendation:score(40)}));
+  const result = X.rank(C,[...crowded,...other],new Map(),{...filters,stage:'top'});
+  assert.equal(result.slice(0,24).filter(r=>r.venue==='同馆').length,2);
+  assert.equal(result.length,31);
+  assert.equal(result.slice(24).filter(r=>r.venue==='同馆').length,5);
+});
+
+test('urgency and artist following affect order within a section and gallery stays separate', () => {
+  const worth = row('later-show',{recommendation:{tier:2,group:'worth',importance_score:52}});
+  const soon = row('closing-show',{end_date:'2026-11-26',recommendation:{tier:2,group:'worth',importance_score:45}});
+  const minor = row('small-closes',{end_date:today,recommendation:{tier:1,group:'gallery',importance_score:20}});
+  const artist = row('show-by-artist',{recommendation:{tier:1,group:'gallery',importance_score:20,artists:['森万里子']}});
+  const result = X.rank(C,[worth,soon,minor,artist],new Map(),{...filters,stage:'top',preference:{followed_entities:['森万里子']}});
+  assert.deepEqual(result.map(r=>r.id),['closing-show','later-show','show-by-artist','small-closes']);
+  assert.equal(result[2].rankScore,26);
+  assert.equal(result[3].rankScore,20);
+});
+
+test('a venue-verified date takes precedence over an equally scored directory listing', () => {
+  const rec = {tier:2,group:'worth',importance_score:45};
+  const slow = row('official',{official:true,recommendation:rec,end_date:'2027-01-16'});
+  const early = row('unverified',{official:false,recommendation:rec,end_date:'2027-01-15'});
+  assert.deepEqual(X.rank(C,[early,slow],new Map(),{...filters,stage:'top'}).map(r=>r.id), ['official','unverified']);
+});
+
 test('the full exhibition list can browse by closing and opening dates independently of the recommendation', () => {
   const soon = row('earliest-close',{end_date:'2026-11-26'});
   const importantShow = row('important',{recommendation:important});

@@ -48,7 +48,10 @@
   state.mode = dataset.mode || 'demo'; sourceStatus = dataset.source_status || [];
   if (server) notifications = await api('/notifications').catch(() => []);
   const exhibitions = window.CultureExhibitions?.create({
-    C, boot, server, toast, rerender: render, paginate: pageExhibitions, newspaperBody, readingMinutes, isActive: () => isExhibition(state.view) || state.view === 'calendar'
+    C, boot, server, toast, rerender: render, paginate: pageExhibitions, newspaperBody, readingMinutes,
+    followedEntities: () => preferences.followed_entities || [],
+    saveFollowedEntities: entities => savePreferences({...preferences, followed_entities: entities}),
+    isActive: () => isExhibition(state.view) || state.view === 'calendar'
   });
   const schedule = window.CultureCalendar?.create({
     C, boot, server, exhibitions, rerender: render, isActive: () => state.view === 'calendar' || state.view === 'calendar-detail'

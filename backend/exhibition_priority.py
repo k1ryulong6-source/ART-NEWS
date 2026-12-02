@@ -3,6 +3,7 @@ import json
 import re
 import unicodedata
 from collections import defaultdict
+from statistics import median_low
 from urllib.parse import urlsplit
 
 from .exhibitions import normalized
@@ -12,11 +13,13 @@ POLICY = ROOT / 'config/exhibition-priority.json'
 SEASONAL_PREFIX = re.compile(r'^(?:(?:春|夏|秋|冬)(?:季)?の)?(?:特別企画展|特別陳列|特別展|企画展|展覧会)[\s:・「『【(\[]*')
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 RETROSPECTIVE = re.compile(r'回顧展|\bretrospective\b', re.I)
-OFFICIAL_INTRO_PROGRAMME = re.compile(
-    r'(?:本展(?:覧会)?|この展覧会)[はが][^。！？]{0,140}?'
-    r'(?:(?P<retrospective>大回顧展|(?:過去最大|大規模)[^。！？]{0,16}回顧展)'
-    r'|(?P<first_major>初の大規模[^。！？]{0,16}展))'
-    r'(?:です|となります)\s*(?:。|$)'
+PROGRAMME_FACTS = (
+    (8, '在指定地区首次或时隔多年举办的大型个展。', re.compile(
+        r'(?:本展(?:覧会)?|この展覧会)[はが][^。！？]{0,145}?(?:初の|\d+年ぶり(?:の|となる))'
+        r'[^。！？]{0,30}?大規模[^。！？]{0,15}?(?:個展|回顧展|展)(?:です|となり|となる|であり|を開催)')),
+    (6, '馆方确认本届是大型回顾展或大型个展。', re.compile(
+        r'(?:本展(?:覧会)?|この展覧会)[はが][^。！？]{0,145}?'
+        r'(?:大回顧展|大規模[^。！？]{0,15}?(?:回顧展|個展))(?:です|となり|となる|であり|を開催)')),
 )
 EVENT_LABELS = {'講座': '讲座', '連続講座': '讲座', '講演会': '讲座', 'トークイベント': '讲座',
                 'ワークショップ': '工作坊', 'シンポジウム': '座谈会'}
@@ -67,7 +70,16 @@ def related_event(row, evidence):
     return None
 
 
-def official_intro_programme(members, introductions):
+def venue_level(row, venue_levels):
+    key = normalized(row.get('venue_name') or row.get('venue') or '')
+    if not key:
+        return None
+    if key in venue_levels:
+        return venue_levels[key]
+    return 'B' if re.search(r'美術館|博物館|ミュージアム|museum', key, re.I) else 'D'
+
+
+def official_programme(members, introductions):
     for row in members:
         intro = introductions.get(row['id'], {})
         if intro.get('status') != 'introduction':
@@ -79,51 +91,60 @@ def official_intro_programme(members, introductions):
             for item in observations(row)
         ):
             continue
-        # Limit the match to a sentence describing the current exhibition.
-        for paragraph in intro.get('paragraphs', [])[:12]:
-            if match := OFFICIAL_INTRO_PROGRAMME.search(edition_text(paragraph)):
-                label = '大型回顾展' if match.group('retrospective') else '首次大型展览'
-                return {'programme': 3, 'reason': label + '，场馆本届展览介绍确认。', 'url': url}
-    return {}
+        text = ' '.join(edition_text(p) for p in intro.get('paragraphs', [])[:12])
+        for points, reason, pattern in PROGRAMME_FACTS:
+            if pattern.search(text):
+                return url, [{'points': points, 'reason': reason}, {'points': 2, 'reason': '场馆介绍确认明确的展览主题。'}]
+        if len(text) >= 80:
+            return url, [{'points': 2, 'reason': '馆方刊载本届展览的专题介绍。'}]
+    return None, []
 
 
-def importance_score(scoring, levels, assessment=None):
-    if assessment is not None:
-        if set(assessment) != set(scoring['dimensions']) or any(not fact.get('reason') for fact in assessment.values()):
-            raise ValueError('exhibition_importance_assessment_requires_all_evidence')
-        levels = {key: fact['level'] for key, fact in assessment.items()}
-    breakdown = []
-    for key, dimension in scoring['dimensions'].items():
-        level = levels.get(key, 0)
-        if type(level) is not int or not 0 <= level <= 3:
-            raise ValueError('invalid_exhibition_importance_level')
-        item = {'label': dimension['label'], 'weight': dimension['weight'], 'level': level}
-        if assessment:
-            item['reason'] = assessment[key]['reason']
-        breakdown.append(item)
-    score = round(sum(item['weight'] * item['level'] for item in breakdown) / 3)
-    tier = 3 if score >= scoring['major_min'] else 2 if score >= scoring['thematic_min'] else 1
-    return {'tier': tier, 'importance_score': score, 'importance_assessment': breakdown}
-
-
-def programme_grade(members, evidence, verified, introductions, scoring):
-    support = min(2, max(0, len(hosts(evidence)) - 1)) + int(any(item.get('official') for item in evidence) or bool(verified))
-    if verified:
-        return {**importance_score(scoring, {'curation': 1}, verified.get('assessment')),
-                'programme': verified.get('programme', 3), 'support': support,
-                'reason': verified['reason'], 'url': verified['url'], 'dates_verified': True}
-    result = {'tier': 1, 'programme': 0, 'support': support, 'importance_score': 0}
-    if any('permanent' in row.get('flags', ()) for row in members):
-        return {**result, 'tier': 0}
-    if confirmed_intro := official_intro_programme(members, introductions):
-        return {**result, **confirmed_intro, **importance_score(scoring, {'curation': 2})}
-    matching = [item for item in evidence if RETROSPECTIVE.search(edition_text(item.get('title')))]
-    official = next((item for item in matching if item.get('official')), None)
-    if official or len(hosts(matching)) >= 2:
-        return {**result, **importance_score(scoring, {'curation': 1}), 'programme': 2,
-                'reason': '馆方确认回顾展。' if official else '多个来源确认回顾展。',
-                'url': (official or matching[0]).get('url')}
-    return result
+def programme_grade(members, evidence, review, introductions, policy, venue_levels, typical):
+    row = members[0]
+    settings = policy['importance']
+    dimensions = settings['dimensions']
+    venue = venue_level(row, venue_levels)
+    venue_points = settings['venue_points'].get(venue, 0)
+    url, facts = (review['url'], review['facts']) if review else official_programme(members, introductions)
+    if not facts:
+        match = next((item for item in evidence if item.get('official') and not item.get('shared_index_url')
+                      and RETROSPECTIVE.search(edition_text(item.get('title')))), None)
+        if match:
+            url, facts = match['url'], [{'points': 4, 'reason': '馆方展名明确标为回顾展。'}]
+    review = review or {}
+    reports = list(dict.fromkeys(review.get('reports', [])))
+    independent_hosts = hosts({'url': report} for report in reports) - hosts([{'url': url}])
+    press_points = settings['report_points'][min(len(independent_hosts), len(settings['report_points']) - 1)]
+    artist_points = review.get('artist_points', 0)
+    provisional = not facts
+    programme = sum(fact['points'] for fact in facts) if facts else typical.get(venue, 0)
+    programme = min(programme, dimensions['programme']['weight'])
+    base = venue_points + artist_points + press_points
+    if provisional:
+        programme = min(programme, settings['provisional_fact_max'], max(0, settings['major_min'] - 1 - base))
+    points = {'venue': venue_points, 'programme': programme, 'artist': artist_points, 'media': press_points}
+    assessment = [{'label': dim['label'], 'weight': dim['weight'], 'points': points[key]}
+                  for key, dim in dimensions.items()]
+    score = sum(points.values())
+    if any('permanent' in item.get('flags', ()) for item in members):
+        tier, group = 0, 'regular'
+    elif score >= settings['major_min']:
+        tier, group = 3, 'major'
+    elif venue in ('C', 'D'):
+        tier, group = 1, 'gallery'
+    elif score >= settings['thematic_min']:
+        tier, group = 2, 'worth'
+    else:
+        tier, group = 1, 'regular'
+    return {
+        'tier': tier, 'group': group, 'importance_score': score, 'importance_assessment': assessment,
+        'venue_tier': venue, 'provisional': provisional, 'programme_facts': facts, 'reports': reports,
+        'artists': review.get('artists', []), 'artist_evidence': review.get('artist_evidence'),
+        'artist_url': review.get('artist_url'),
+        'reason': review.get('reason') or (facts[0]['reason'] if facts else ''),
+        'url': url, 'dates_verified': bool(review and review.get('dates_verified', True)),
+    }
 
 
 def add_recommendations(items, policy=None, *, introductions=None):
@@ -136,6 +157,17 @@ def add_recommendations(items, policy=None, *, introductions=None):
             or not 0 < scoring['thematic_min'] < scoring['major_min'] <= 100):
         raise ValueError('invalid_exhibition_importance_weights_or_thresholds')
     introductions = introductions or {}
+    venue_levels = {normalized(venue): level for level, venues in policy['venues'].items() for venue in venues}
+    by_level = defaultdict(list)
+    for review in policy['verified_programmes']:
+        venue = venue_level(review, venue_levels)
+        facts = review['facts']
+        if not facts or any(type(fact['points']) is not int or fact['points'] <= 0 or not fact.get('reason') for fact in facts):
+            raise ValueError('invalid_exhibition_programme_facts')
+        if not 0 <= review.get('artist_points', 0) <= scoring['dimensions']['artist']['weight']:
+            raise ValueError('invalid_exhibition_artist_points')
+        by_level[venue].append(sum(fact['points'] for fact in facts))
+    typical = {level: median_low(samples) for level, samples in by_level.items() if level}
     reviews = {identifier: entry for group in ('verified_programmes', 'related_events')
                for entry in policy[group] for identifier in entry['ids']}
     groups = defaultdict(list)
@@ -152,8 +184,8 @@ def add_recommendations(items, policy=None, *, introductions=None):
             not (set(row.get('types', ())) - {'other'}), row['id'],
         ))
         review = next((review for _, review in group if review), None)
-        label = review.get('label') if review else related_event(ordered[0], evidence)
-        recommendation = programme_grade(members, evidence, review, introductions, scoring) if not label else None
+        label = (review or {}).get('label') or related_event(ordered[0], evidence)
+        recommendation = programme_grade(ordered, evidence, review, introductions, policy, venue_levels, typical) if not label else None
         for row in members:
             row['recommendation'] = recommendation
             if len(members) > 1:

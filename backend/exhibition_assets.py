@@ -64,6 +64,10 @@ def compact_list(catalogue, items):
     rows = []
     for item in items.values():
         row = {key: item[key] for key in LIST_FIELDS if item.get(key) is not None}
+        if recommendation := row.get('recommendation'):
+            row['recommendation'] = {key: recommendation[key] for key in (
+                'tier', 'group', 'importance_score', 'provisional', 'artists', 'reason', 'dates_verified'
+            ) if key in recommendation}
         evidence = item.get('evidence') or []
         row['source_count'] = len({e['source'] for e in evidence})
         if row.get('date_conflict'):

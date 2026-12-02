@@ -745,6 +745,14 @@ html.cover-open :is(.film-edge,.film-edge span,.brand .wordmark){animation-play-
 .exhibition-section { margin: 0 0 20px; }
 .exhibition-section-head { border-bottom: var(--rule); padding: 7px 0; }
 .exhibition-importance { color: var(--ink); font-weight: 700; }
+.exhibition-rank-group + .exhibition-rank-group { margin-top: 24px; }
+.exhibition-rank-group .exhibition-section-head { margin-bottom: 9px; }
+.exhibition-score { font-variant-numeric: tabular-nums; }
+.exhibition-score.estimated { border-bottom: 1px dashed currentColor; }
+.exhibition-gallery-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.exhibition-gallery-list li { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1.3fr) auto auto; align-items: center; gap: 6px 14px; border-bottom: var(--rule); padding: 8px 0; }
+.exhibition-gallery-list :is(small,time,li>span) { color: var(--muted); font: 500 12px/1.4 var(--sans); }
+.exhibition-gallery-list .exhibition-actions { margin: 0; }
 .exhibition-list { --exhibition-art-height: clamp(170px,17vw,244px); }
 .exhibition-art { margin: 0 0 10px; }
 .exhibition-card-image { block-size: var(--exhibition-art-height); }
@@ -801,6 +809,9 @@ html.cover-open :is(.film-edge,.film-edge span,.brand .wordmark){animation-play-
   .exhibition-selects { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
   .exhibition-deadlines li { grid-template-columns: minmax(4rem,auto) minmax(0,1fr); }
   .exhibition-deadlines li>span:last-child { grid-column: 2; }
+  .exhibition-gallery-list li { grid-template-columns: minmax(0,1fr) auto; }
+  .exhibition-gallery-list li>div:first-child { grid-column: 1 / -1; }
+  .exhibition-gallery-list .exhibition-actions { grid-column: 1 / -1; }
   .exhibition-chip { min-height: 42px; }
   .exhibition-select select, .exhibition-record-fields select, .exhibition-note textarea { font-size: 16px; }
 }

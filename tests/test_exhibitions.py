@@ -250,7 +250,8 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(set(items), {'variant', 'original'})
         self.assertEqual(items['variant']['duplicate_group'], items['original']['duplicate_group'])
         self.assertEqual(items['variant']['recommendation'], items['original']['recommendation'])
-        self.assertEqual(items['variant']['recommendation']['tier'], 1)
+        self.assertTrue(items['variant']['recommendation']['provisional'])
+        self.assertLess(items['variant']['recommendation']['tier'], 3)
         self.assertEqual([source['url'] for source in items['variant']['related_sources']], ['https://other.example/show'])
 
     def test_festival_label_and_syndication_do_not_establish_importance(self):
@@ -268,14 +269,14 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(row['recommendation']['importance_score'], 0)
 
     def test_verified_programme_applies_to_its_reviewed_dates(self):
-        row = {'id': 'survey', 'title_original': '展覧会', 'start_date': '2026-11-01', 'end_date': '2026-11-30'}
+        row = {'id': 'survey', 'title_original': '展覧会', 'venue': '森美術館', 'start_date': '2026-11-01', 'end_date': '2026-11-30'}
         policy = {'verified_programmes': [{'ids': ['survey'], 'url': 'https://museum.example/programme',
-                  'start_date': row['start_date'], 'end_date': row['end_date'], 'programme': 4,
-                  'assessment': {axis: {'level': 2, 'reason': '本届节目资料。'} for axis in ('rarity', 'curation', 'reach')},
+                  'start_date': row['start_date'], 'end_date': row['end_date'],
+                  'facts': [{'points': 24, 'reason': '本届节目资料。'}], 'artist_points': 14,
                   'reason': '主办方确认馆藏联展。'}], 'related_events': []}
         add_recommendations({'survey': row}, policy)
         self.assertEqual(row['recommendation']['tier'], 3)
-        self.assertEqual(row['recommendation']['programme'], 4)
+        self.assertEqual(row['recommendation']['importance_score'], 63)
         self.assertTrue(row['recommendation']['dates_verified'])
         row['end_date'] = '2027-01-20'
         add_recommendations({'survey': row}, policy)
@@ -300,29 +301,29 @@ class ExhibitionInventoryTests(unittest.TestCase):
                  'paragraphs': ['集大成となる本展は、東京の美術館で開催する初の大規模展です。']}
         public = public_items({'items': [row]}, details={'entries': {row['id']: intro}})
         recommendation = public[row['id']]['recommendation']
-        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (2, 23))
-        self.assertEqual([item['level'] for item in recommendation['importance_assessment']], [0, 2, 0])
+        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (1, 10))
+        self.assertEqual([item['points'] for item in recommendation['importance_assessment']], [0, 10, 0, 0])
         self.assertEqual(recommendation['url'], url)
-        self.assertEqual(recommendation['reason'], '首次大型展览，场馆本届展览介绍确认。')
+        self.assertFalse(recommendation['provisional'])
 
     def test_reviewed_programmes_have_distinct_evidence_scores(self):
         cases = (
-            ('jp-ex-6fb14779127a1c8985ec', '2026-11-14', '2027-03-28', 88, [3, 2, 3]),
-            ('jp-ex-707ccdca2caba931bea5', '2026-09-05', '2026-12-13', 78, [2, 3, 2]),
-            ('jp-ex-14b71b314712c63fcbb5', '2026-10-28', '2027-02-08', 67, [2, 2, 2]),
+            ('jp-ex-6fb14779127a1c8985ec', '東京都美術館', '2026-11-14', '2027-03-28', 82, [25,28,20,9]),
+            ('jp-ex-707ccdca2caba931bea5', '東京都現代美術館', '2026-09-05', '2026-12-13', 70, [25,28,8,9]),
+            ('jp-ex-14b71b314712c63fcbb5', '国立新美術館', '2026-10-28', '2027-02-08', 62, [25,23,14,0]),
         )
-        items = {id: {'id': id, 'start_date': start, 'end_date': end} for id, start, end, _, _ in cases}
+        items = {id: {'id': id, 'venue': venue, 'start_date': start, 'end_date': end} for id, venue, start, end, _, _ in cases}
         for supports in (0, 4):
             for n, row in enumerate(items.values()):
                 row['evidence'] = [{'url': f'https://source{j}.example/exhibition'}
                                    for j in range(supports * n)]
             add_recommendations(items)
-            for id, _, _, expected, levels in cases:
+            for id, _, _, _, expected, points in cases:
                 recommendation = items[id]['recommendation']
                 self.assertEqual((recommendation['tier'], recommendation['importance_score']), (3, expected))
                 assessment = recommendation['importance_assessment']
-                self.assertEqual([item['level'] for item in assessment], levels)
-                self.assertTrue(all(item['reason'] for item in assessment))
+                self.assertEqual([item['points'] for item in assessment], points)
+                self.assertTrue(recommendation['programme_facts'])
 
     def test_intro_promotion_requires_current_first_party_programme_evidence(self):
         url = 'https://museum.example/exhibitions/subject'
@@ -331,20 +332,21 @@ class ExhibitionInventoryTests(unittest.TestCase):
         major = {'url': url, 'source': source['source'], 'status': 'introduction',
                  'paragraphs': ['本展は、待望の大回顧展です。']}
         cases = {
-            'current retrospective': (source, major, 2),
-            'previous show': (source, {**major, 'paragraphs': ['本展は、2018年の大回顧展で出版された資料を展示します。']}, 1),
-            'first at this venue': (source, {**major, 'paragraphs': ['本展は、当ギャラリーで初の個展です。']}, 1),
-            'association with a festival': (source, {**major, 'paragraphs': ['恵比寿映像祭は、国内最大規模の国際フェスティヴァルです。']}, 1),
-            'shared page': ({**source, 'shared_index_url': True}, major, 1),
-            'changed source': (source, {**major, 'url': url + '/other'}, 1),
-            'third-party report': ({**source, 'official': False}, {**major, 'official_url': url}, 1),
-            'excerpt': (source, {**major, 'status': 'excerpt'}, 1),
+            'current retrospective': (source, major, 8),
+            'large show after a long gap': (source, {**major, 'paragraphs': ['本展は、日本では24年ぶりの大規模個展となり、作品を紹介します。']}, 10),
+            'previous show': (source, {**major, 'paragraphs': ['本展は、2018年の大回顧展で出版された資料を展示します。']}, 0),
+            'first at this venue': (source, {**major, 'paragraphs': ['本展は、当ギャラリーで初の個展です。']}, 0),
+            'association with a festival': (source, {**major, 'paragraphs': ['恵比寿映像祭は、国内最大規模の国際フェスティヴァルです。']}, 0),
+            'shared page': ({**source, 'shared_index_url': True}, major, 0),
+            'changed source': (source, {**major, 'url': url + '/other'}, 0),
+            'third-party report': ({**source, 'official': False}, {**major, 'official_url': url}, 0),
+            'excerpt': (source, {**major, 'status': 'excerpt'}, 0),
         }
-        for label, (evidence, intro, tier) in cases.items():
+        for label, (evidence, intro, programme_points) in cases.items():
             with self.subTest(label=label):
                 candidate = {**row, 'evidence': [evidence]}
                 add_recommendations({row['id']: candidate}, introductions={row['id']: intro})
-                self.assertEqual(candidate['recommendation']['tier'], tier)
+                self.assertEqual(candidate['recommendation']['importance_assessment'][1]['points'], programme_points)
 
     def test_standalone_one_day_talk_and_a_one_day_exhibition_are_distinct(self):
         dates = {'start_date': '2026-11-27', 'end_date': '2026-11-27'}

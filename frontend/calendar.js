@@ -100,7 +100,7 @@
     const ref = url => `href="${e(url)}" target="_blank" rel="noopener noreferrer"`;
     const clocks = new Map();
     const landscape = new Map();
-    let mode, dateToday, month, chosenDay, page = 1, area = 'tokyo', kind = 'film';
+    let mode, dateToday, month, chosenDay, page = 1, area = 'tokyo', kind = 'film', onlyWant = false;
     let film = !server && boot.film_calendar || null, pending = false, failed = false;
     function loadFilm() {
       const url = server ? '/film-calendar.json' : boot.film_store;
@@ -278,6 +278,87 @@
         ${links.size ? `<div class="calendar-reader-links">${[...links].map(([url,label])=>`<a ${ref(url)}>${label} ↗</a>`).join('')}</div>` : ''}</article>`};
     }
 
+    const exScore = row => Number(row.recommendation?.importance_score) || 0;
+    const exWant = row => exhibitions?.status?.(row.exhibition_id || row.id) === 'want';
+    const exTitle = row => row.title_zh || row.title_original || '未命名展览';
+    const exHref = row => '#exhibition/' + encodeURIComponent(row.exhibition_id || row.id);
+    const exTier = row => ({major:'重点展',worth:'值得一看',regular:'常规',gallery:'画廊与小展'}[row.recommendation?.group] || '');
+    function wantRows(rows) { return rows.filter(exWant); }
+    function icsFile(rows) {
+      const stamp = new Date().toISOString().replace(/[-:]/g,'').slice(0,15) + 'Z';
+      const day = value => value.replace(/-/g,'');
+      const next = value => new Date(Date.parse(value + 'T00:00:00Z') + 864e5).toISOString().slice(0,10);
+      const before = (value, n) => new Date(Date.parse(value + 'T00:00:00Z') - n*864e5).toISOString().slice(0,10);
+      const text = value => String(value || '').replace(/[\\;,]/g,m=>'\\'+m).replace(/\n/g,'\\n');
+      const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Intermission//Exhibitions//ZH','CALSCALE:GREGORIAN'];
+      for (const row of rows) {
+        const link = location.origin + location.pathname + exHref(row), name = text(row.title_original || exTitle(row)), venue = text(row.venue || '');
+        const add = (uid, date, summary) => lines.push('BEGIN:VEVENT',`UID:${uid}@mujianrest.work`,`DTSTAMP:${stamp}`,`DTSTART;VALUE=DATE:${day(date)}`,`DTEND;VALUE=DATE:${day(next(date))}`,`SUMMARY:${summary}`,`LOCATION:${venue}`,`URL:${link}`,'END:VEVENT');
+        if (row.start_date) add(row.id + '-open', row.start_date, '开幕：' + name);
+        if (row.end_date) add(row.id + '-close', before(row.end_date,3), '3 天后闭展：' + name);
+      }
+      lines.push('END:VCALENDAR');
+      return lines.join('\r\n');
+    }
+    function exhibitionDesk(rows, regions, select, inventory) {
+      const [year,m] = month.split('-').map(Number);
+      const first = new Date(Date.UTC(year,m-1,1)).getUTCDay(), length = new Date(Date.UTC(year,m,0)).getUTCDate();
+      const iso = n => month + '-' + String(n).padStart(2,'0');
+      const firm = rows.filter(row=>row.date_precision === 'day' && row.start_date && row.end_date && !unavailable.includes(row.status));
+      const notable = row => exScore(row) >= 35 || exWant(row);
+      const selected = chosenDay || dateToday;
+      const days = Array.from({length:first},()=>'<div class="calendar-day blank" aria-hidden="true"></div>');
+      for (let n=1;n<=length;n++) {
+        const day = iso(n);
+        const opens = firm.filter(row=>row.start_date === day), closes = firm.filter(row=>row.end_date === day);
+        const marks = [opens.some(notable) ? '<i class="ex-mark open"></i>' : '', closes.some(row=>exScore(row) >= 35) ? '<i class="ex-mark close"></i>' : '', closes.some(exWant) ? '<i class="ex-mark want"></i>' : ''].join('');
+        days.push(`<button class="calendar-day ${day===dateToday?'reference':''} ${day===selected?'selected':''}" data-cal-day="${day}" aria-pressed="${day===selected}" aria-label="${day}，开幕 ${opens.length} 场，闭展 ${closes.length} 场"><span>${n}</span><span class="ex-marks">${marks}</span></button>`);
+      }
+      while (days.length % 7) days.push('<div class="calendar-day blank" aria-hidden="true"></div>');
+      const daysTo = date => Math.round((Date.parse(date) - Date.parse(selected)) / 864e5);
+      const row = (item, tag, urgent) => `<li><span class="ex-tag${urgent ? ' urgent' : ''}">${e(tag)}</span><div><a class="ex-title" href="${e(exHref(item))}" lang="ja">${e(exTitle(item))}</a><span class="ex-meta">${e([item.prefecture_name,item.venue].filter(Boolean).join(' · '))}${exTier(item) ? ' · ' + exTier(item) + ' ' + exScore(item) : ''}</span></div><button class="text-link exhibition-action" data-cal-want="${e(item.exhibition_id || item.id)}" aria-pressed="${exWant(item)}">想去</button></li>`;
+      const byScore = (a,b) => Number(exWant(b)) - Number(exWant(a)) || exScore(b) - exScore(a);
+      const closing = firm.filter(item=>item.end_date === selected).sort(byScore);
+      const opening = firm.filter(item=>item.start_date === selected).sort(byScore);
+      const soon = firm.filter(item=>item.start_date <= selected && item.end_date > selected && daysTo(item.end_date) <= 7 && notable(item)).sort((a,b)=>a.end_date.localeCompare(b.end_date));
+      const shown = new Set([...closing,...opening,...soon]);
+      const running = firm.filter(item=>item.start_date < selected && item.end_date > selected && exScore(item) >= 60 && !shown.has(item)).sort(byScore);
+      const group = (heading, note, list, tag, urgent, limit = 12) => list.length ? `<h3>${heading}${note ? ` <small>${note}</small>` : ''}</h3><ul class="ex-day-list">${list.slice(0,limit).map(item=>row(item,typeof tag === 'function' ? tag(item) : tag,urgent)).join('')}</ul>${list.length > limit ? `<p class="compact-note">另有 ${list.length - limit} 场，多为画廊小展。</p>` : ''}` : '';
+      const split = (heading, list, tag, urgent) => {
+        const main = list.filter(notable), rest = list.filter(item=>!notable(item));
+        const shownRows = main.length ? main : rest.slice(0,5), hiddenCount = list.length - shownRows.length;
+        return list.length ? `<h3>${heading} <small>${list.length} 场</small></h3><ul class="ex-day-list">${shownRows.map(item=>row(item,tag,urgent)).join('')}</ul>${hiddenCount ? `<p class="compact-note">另有 ${hiddenCount} 场画廊与小展${tag}，可在展览页「画廊与小展」查看。</p>` : ''}` : '';
+      };
+      const dayPanel = split('今天闭展',closing,'闭展',true)
+        + split('今天开幕',opening,'开幕',false)
+        + group('7 天内闭展','值得一看以上与想去',soon,item=>daysTo(item.end_date) + ' 天后',true)
+        + group('这天在展的重点展',`${running.length} 场`,running,'在展',false,20);
+      const monthStart = iso(1), monthEnd = iso(length);
+      const span = firm.filter(item=>item.end_date >= monthStart && item.start_date <= monthEnd && (onlyWant ? exWant(item) : notable(item)))
+        .sort((a,b)=>a.end_date.localeCompare(b.end_date)).slice(0,60);
+      const col = date => date < monthStart ? 1 : date > monthEnd ? length : Number(date.slice(8));
+      const todayCol = dateToday.startsWith(month) ? Number(dateToday.slice(8)) : 0;
+      const head = Array.from({length},(_,i)=>{ const wd = (first+i) % 7; return `<span class="${wd===0||wd===6?'weekend':''}${i+1===todayCol?' today':''}">${i+1}</span>`; }).join('');
+      const gantt = span.length ? `<div class="ex-gantt-wrap"><div class="ex-gantt" style="--days:${length}" role="table" aria-label="${year} 年 ${m} 月展期">
+        <div class="ex-gantt-row head" role="row"><span class="ex-gantt-name">展览（按闭展先后）</span><div class="ex-gantt-track">${head}</div></div>
+        ${span.map(item=>`<div class="ex-gantt-row" role="row"><a class="ex-gantt-name" href="${e(exHref(item))}" lang="ja" title="${e(exTitle(item))}">${e(exTitle(item))}</a><div class="ex-gantt-track" aria-label="${e(item.start_date)} 至 ${e(item.end_date)}">${todayCol ? `<i class="ex-now" style="grid-column:${todayCol}"></i>` : ''}<i class="ex-bar${exWant(item) ? ' want' : exScore(item) >= 60 ? '' : ' quiet'}" style="grid-column:${col(item.start_date)} / ${col(item.end_date)+1}"></i></div></div>`).join('')}
+      </div></div>` : `<p class="compact-note">${onlyWant ? '这个月没有标为想去的展。可以在展览页点「想去」。' : '这个月没有值得一看以上的展。'}</p>`;
+      const wants = wantRows(firm);
+      return `<div class="calendar-desk calendar-ex" data-ui="calendar"><div class="calendar-sidebar"><div class="calendar-pickers">
+        ${select('area','地区',regions,area)}${select('kind','活动',Object.entries(activity),kind)}</div>
+        <div class="calendar-panel"><div class="calendar-toolbar"><h2>${year} 年 ${m} 月</h2><div class="month-controls"><button data-cal-month="-1" aria-label="上个月">←</button><button data-cal-today>今天</button><button data-cal-month="1" aria-label="下个月">→</button></div></div>
+        <div class="week-row">${['日','一','二','三','四','五','六'].map(day=>'<div>'+day+'</div>').join('')}</div><div class="calendar-days">${days.join('')}</div>
+        <p class="ex-legend"><span><i class="ex-mark open"></i>值得一看以上开幕</span><span><i class="ex-mark close"></i>值得一看以上闭展</span><span><i class="ex-mark want"></i>想去的展闭展</span></p></div></div>
+        <section class="event-list ex-day" id="calendar-results"><div class="section-title"><h2>${e(C.dateLabel(selected))}${selected === dateToday ? ' <span class="count-label">今天</span>' : ''}</h2>${selected !== dateToday ? `<button class="text-link" data-cal-day="${dateToday}">回到今天</button>` : ''}</div>
+          ${inventory?.pending ? '<p class="compact-note" role="status">正在读取展览目录…</p>' : ''}${inventory?.failed ? '<p class="compact-note">展览目录暂时无法载入。</p>' : ''}
+          ${dayPanel || '<p class="compact-note">这一天没有展览开幕或闭展。</p>'}</section>
+        <section class="ex-month"><div class="ex-month-head"><h2>本月展期一览</h2>
+          <label><input type="checkbox" data-cal-only-want ${onlyWant ? 'checked' : ''}> 只看想去</label>
+          <button class="exhibition-chip" data-cal-ics ${wants.length ? '' : 'disabled'}>把想去的 ${wants.length} 场加到我的日历</button></div>
+          ${gantt}<p class="compact-note">深色条为重点展，浅色条为值得一看，朱红条为想去。条形伸到边缘表示展期跨月。日历文件包含开幕日和闭展前 3 天两个全天提醒。</p></section>
+        </div>`;
+    }
+
     function view(dataset, disabledSources) {
       sync(dataset);
       const live = dataset.mode !== 'demo';
@@ -314,6 +395,7 @@
       const other = [...new Set(all.map(row=>row.country))].filter(code=>code && code !== 'JP' && code !== 'GLOBAL').sort();
       const regions = [['tokyo','东京'],['japan','日本全国'],['global','全球'],...other.map(code=>[code,C.countryLabels[code] || code])];
       const select = (name, label, choices, current, disable = false) => `<label>${label}<select data-cal-${name} aria-label="${label}" ${disable?'disabled':''}>${choices.map(([value,label])=>`<option value="${e(value)}" ${value===current?'selected':''}>${e(label)}</option>`).join('')}</select></label>`;
+      if (kind === 'exhibition' && live) return exhibitionDesk(rows,regions,select,inventory);
       const sourceRows = Object.values(film?.sources || {}).map(source=>{
         const url = C.safeUrl(source.url);
         const status = source.status === 'success' ? '本次核对 ' + Number(source.verified_this_run) + ' 条'
@@ -369,6 +451,7 @@
     },true);
     document.addEventListener('change',event=>{
       if (!isActive()) return;
+      if (event.target.matches('[data-cal-only-want]')) { onlyWant = event.target.checked; rerender(); return; }
       if (event.target.matches('[data-cal-area]')) area=event.target.value;
       else if (event.target.matches('[data-cal-kind]')) {
         kind=event.target.value;
@@ -381,6 +464,14 @@
       const button = event.target.closest?.('button');
       if (!isActive() || !button || button.disabled) return;
       const d=button.dataset;
+      if ('calWant' in d) { exhibitions?.toggleWant?.(d.calWant); return; }
+      if ('calIcs' in d) {
+        const rows = wantRows(exhibitions?.calendarInventory()?.entries || []);
+        const url = URL.createObjectURL(new Blob([icsFile(rows)],{type:'text/calendar'}));
+        const link = document.createElement('a'); link.href = url; link.download = '幕间休息-想去的展览.ics'; link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),3000);
+        return;
+      }
       if ('calDay' in d) position(d.calDay);
       else if ('calWhole' in d) { chosenDay=null; page=1; }
       else if ('calToday' in d) position(dateToday);

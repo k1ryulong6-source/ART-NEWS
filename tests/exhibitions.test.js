@@ -175,3 +175,11 @@ test('private backups retain independent favorite, rating and note fields and re
   assert.throws(()=>X.parseLog({...value,records:[{...value.records[0],rating:6}]}), /无效/);
   assert.equal(C.parseRoute('#exhibitions').view,'exhibitions');
 });
+
+test('backups keep an optional visit date, stay compatible with old records and reject malformed dates', () => {
+  const base = { id:'jp-ex-visit', status:'visited', favorite:false, rating:5, note:'', title:'展' };
+  const value = { format:'culture-desk-exhibition-log-v1', records:[{...base, visited_on:'2026-11-23'}] };
+  assert.equal(X.parseLog(value).get('jp-ex-visit').visited_on,'2026-11-23');
+  assert.equal('visited_on' in X.parseLog({...value,records:[base]}).get('jp-ex-visit'),false);
+  assert.throws(()=>X.parseLog({...value,records:[{...base,visited_on:'11/23'}]}),/无效/);
+});

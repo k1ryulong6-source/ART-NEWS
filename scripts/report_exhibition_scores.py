@@ -7,6 +7,7 @@ import sys
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from itertools import combinations
+from random import Random
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,13 +15,14 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.exhibition_assets import public_items
 from backend.exhibition_details import read_details
-from backend.exhibition_priority import collection, edition_window
-from backend.exhibition_signals import VENUES, VenueRegister, edition_titles, load_entries
+from backend.exhibition_priority import collection, edition_window, named_collection
+from backend.exhibition_signals import VENUES, VenueRegister, edition_titles, load_entries, title_contains
 from backend.exhibitions import read_catalog
 from backend.snapshot_files import read_snapshot
 from backend.storage import ROOT
 
 FIELDS = ['id','展名','场馆','tier','V','P','A','M','总分','是否暂估','报道数','分组','艺术家']
+ARTIST_AUDIT_SEED = 117
 STATUS = {'cancelled','postponed','needs_confirmation','tentative'}
 
 
@@ -29,7 +31,7 @@ def reports(day, directory):
     snapshot = read_snapshot(ROOT/'data/live.json')
     items = public_items(catalogue,snapshot['events'],details=read_details(),news=snapshot['content'],
                          sources=snapshot['sources'])
-    register = VenueRegister(load_entries(VENUES,'venues'))
+    register = VenueRegister(load_entries(VENUES,'venues'), items.values())
     unmatched = defaultdict(list)
     windows = defaultdict(list)
     for row in items.values():
@@ -47,7 +49,9 @@ def reports(day, directory):
     active.sort(key=lambda row:(-row['recommendation']['importance_score'],row['id']))
     counters = Counter({key: 0 for key in ('major', 'worth', 'gallery', 'regular', 'artist_auto',
                                            'artist_matched', 'artist_no_wikidata', 'artist_lookup_pending',
-                                           'report_auto', 'exactly_35', 'worth_collection', 'worth_event')})
+                                           'report_auto', 'exactly_35', 'worth_collection', 'worth_event',
+                                           'venue_tier_missing', 'collection_regular', 'collection_named_regular')})
+    credits = defaultdict(list)
     with (directory/'exhibition-scores.csv').open('w',encoding='utf-8',newline='') as stream:
         writer = csv.writer(stream,lineterminator='\n')
         writer.writerow(FIELDS)
@@ -63,18 +67,33 @@ def reports(day, directory):
             counters['report_auto'] += m > 0
             counters['exactly_35'] += rec['importance_score'] == 35
             counters['worth_collection'] += rec['group']=='worth' and collection(row)
+            counters['venue_tier_missing'] += rec['venue_tier'] is None
+            counters['collection_regular'] += collection(row) and rec['group']=='regular' and p == 0
+            counters['collection_named_regular'] += named_collection(row) and rec['group']=='regular' and p == 0
+            for person in rec['artist_credits']:
+                credits[person['status']].append({
+                    **person, 'id': row['id'], 'title': row['title_original'], 'venue':row.get('venue'),
+                    'url': row.get('evidence_url'),
+                })
             counters['worth_event'] += rec['group']=='worth' and bool(row.get('related_event'))
             window = edition_window(row, register.match(row))
             if len(window) == 3:
                 windows[window].append(row)
-    similar = []
+    similar, contained = [], []
     for rows in windows.values():
         for a, b in combinations(rows, 2):
             first, second = (edition_titles(row['title_original'])[0] for row in (a, b))
             ratio = SequenceMatcher(None, first, second, autojunk=False).ratio()
+            pair = {'ids':[a['id'],b['id']], 'titles':[a['title_original'],b['title_original']], 'venue':a.get('venue')}
             if first and second and ratio >= 0.9:
-                similar.append({'ids':[a['id'],b['id']], 'titles':[a['title_original'],b['title_original']],
-                                'venue':a.get('venue'), 'ratio':round(ratio, 4)})
+                similar.append({**pair, 'ratio':round(ratio, 4)})
+            if title_contains(first, second):
+                contained.append(pair)
+    rng = Random(ARTIST_AUDIT_SEED)
+    sample = {}
+    for status in ('matched', 'no_wikidata'):
+        pool = sorted(credits[status], key=lambda credit: (credit['id'],credit['name']))
+        sample[status] = rng.sample(pool, min(30, len(pool)))
     return items, {
         'as_of_tokyo':day,'catalogue_generated_at':catalogue['generated_at'],'snapshot_at':snapshot['snapshot_at'],
         'japan_active_before_dedup_and_events':len(live),'japan_active_rankable':len(active),
@@ -82,7 +101,9 @@ def reports(day, directory):
         'national_duplicate_rows_excluded':sum(row.get('duplicate_group',row['id'])!=row['id'] for row in live),
         'unmatched_venue_keys':len(unmatched),'unmatched_records':sum(map(len,unmatched.values())),
         'similar_pairs_at_least_0_9':len(similar), 'similar_pairs':similar,
-        'venue_counts':dict(Counter(v['tier'] for v in load_entries(VENUES,'venues'))),
+        'containing_pairs_at_least_3':len(contained), 'containing_pairs':contained,
+        'venue_counts':dict(Counter(v['tier'] for v in register.venues)),
+        'artist_audit_seed': ARTIST_AUDIT_SEED, 'artist_audit_sample': sample,
         **counters
     }
 

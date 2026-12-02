@@ -13,6 +13,7 @@ POLICY = ROOT / 'config/exhibition-priority.json'
 FACTS = ROOT / 'config/exhibition-programme-facts.json'
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 RETROSPECTIVE = re.compile(r'回顧展|\bretrospective\b', re.I)
+NAMED_COLLECTION = re.compile(r'^(?:MOMAT|MOT)\s*コレクション(?:[\s:「」・]|$)', re.I)
 REGULAR_COLLECTION = re.compile(
     r'常設(?:展|展示)|(?:所蔵(?:品|作品)|館蔵品|収蔵品)(?:展|展示)|'
     r'コレクション(?:展|展示|ルーム|ギャラリー|選|ing)|'
@@ -89,12 +90,20 @@ def special_collection(row):
     )
 
 
+def named_collection(row):
+    return bool(NAMED_COLLECTION.match(title_core(unicodedata.normalize('NFKC', row.get('title_original') or ''))))
+
+
 def collection(row):
+    if named_collection(row):
+        return True
     if special_collection(row):
         return False
-    original = edition_text(row.get('title_original'))
+    # Retain the actual rotation label, for example 特集展示, while
+    # removing quotes and any bracketed announcement around it.
+    title = unicodedata.normalize('NFKC', row.get('title_original') or '').strip()
+    title = re.sub(r'^(?:【[^】]+】|\[[^\]]+\])\s*', '', title).strip('「」『』 ')
     venue = edition_text(row.get('venue'))
-    title = re.sub(r'^\[[^\]]{1,45}\]\s*', '', original)
     if venue and title.startswith(venue):
         title = title[len(venue):].lstrip()
     return 'permanent' in row.get('flags', ()) or bool(REGULAR_COLLECTION.search(title))
@@ -193,7 +202,7 @@ def current_programme(intros, members):
 
 def add_recommendations(items, policy=None, *, introductions=None, news=(), sources=(), venues=None, artists=None):
     """Score complete editions without replacing the reading IDs kept in the catalogue."""
-    register = VenueRegister(load_entries(VENUES, 'venues') if venues is None else venues)
+    register = VenueRegister(load_entries(VENUES, 'venues') if venues is None else venues, items.values())
     artist_index = ArtistIndex(load_entries(ARTISTS, 'artists') if artists is None else artists)
     press = ReportIndex(news, sources)
     overrides = load_entries(POLICY, 'overrides') if policy is None else policy.get('overrides', [])
@@ -234,7 +243,9 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
         level = (venue or {}).get('tier')
         review = next((reviews[m['id']] for m in ordered if m['id'] in declared), None)
         official, public = matched_intros(ordered, introductions or {})
-        is_collection = any(collection(member) for member in group) and not any(special_collection(member) for member in group)
+        is_collection = any(named_collection(member) for member in group) or (
+            any(collection(member) for member in group) and not any(special_collection(member) for member in group)
+        )
         m, reports = press.match(ordered, venue, evidence)
         primary_facts = current_programme(official, ordered) if official else []
         if is_collection:
@@ -250,7 +261,9 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
         text.extend(p for intro in public if any(PUBLISHER_ATTRIBUTION.fullmatch(p.strip())
                                                 for p in intro['paragraphs'][-4:])
                     for p in intro['paragraphs'])
-        a, people, artist_status = artist_index.score(ordered, text)
+        a, people, artist_status = artist_index.score(
+            ordered, text, [p for intro in public for p in intro['paragraphs']],
+        )
         scored.append((ordered, level, is_collection, facts, programme, a, people, artist_status, m,
                        [report['url'] for report in reports], bool(review)))
     estimates = {tier: median(points) * 0.5 for tier, points in samples.items()}
@@ -280,6 +293,9 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
                                       for (label, weight), value in zip(AXES, (v, p, a, m), strict=True)],
             'provisional': provisional, 'programme_facts': facts, 'reports': reports,
             'artists': [person['name'] for person in people], 'artist_status': artist_status,
+            'artist_credits': [{'name': person['name'], 'qid': person.get('qid'),
+                                'status': 'matched' if person.get('qid') else 'no_wikidata'}
+                               for person in people],
             'artist_evidence': ' · '.join(
                 f"{person['name']}（{person['sitelinks']} 个 Wikidata sitelinks）" if person.get('qid') else
                 f"{person['name']}（{'Wikidata 未找到同名条目' if person.get('lookup_status') == 'no_wikidata' else '待核对'}）"

@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 from backend.exhibition_assets import compact_list, detail_view, public_items, venue_reference
 from backend.exhibition_priority import add_recommendations, collection, related_event
-from backend.exhibition_signals import VENUES, ArtistIndex, ReportIndex, VenueRegister, load_entries
-from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro
+from backend.exhibition_signals import ARTISTS, VENUES, ArtistIndex, ReportIndex, VenueRegister, load_entries
+from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro, read_details
 from backend.exhibition_sources import date_range, museum_scan, observation, parse_official, tab_scan
 from backend.exhibitions import config, merge_observations, read_catalog
 
@@ -373,8 +373,8 @@ class ExhibitionInventoryTests(unittest.TestCase):
                       '藤原千也 展','藤原千也「新作」','藤原千也：静かな朝','FOREVER 藤原千也氏を偲んで'):
             with self.subTest(title=title):
                 self.assertEqual(index.score([{'title_original':title}],[]),(20,[people[2]],'matched'))
-        self.assertEqual(index.score([{'title_original':'藤原千也 と 野地美樹子'}],[]),
-                         (16,[people[2],people[3]],'matched'))
+        for title in ('藤原千也 と 野地美樹子','藤原千也×野地美樹子','藤原千也・野地美樹子'):
+            self.assertEqual(index.score([{'title_original':title}],[]),(20,[people[2]],'matched'))
         self.assertEqual(index.score([{'title_original':'kei kanda「KALMANKALPEA」'}],[]),
                          (3,[people[1]],'no_wikidata'))
         self.assertEqual(index.score([{'title_original':'KEI：新しい作品'}],[]),(20,[people[0]],'matched'))
@@ -436,6 +436,90 @@ class ExhibitionInventoryTests(unittest.TestCase):
             self.assertEqual((match['tier'],match['kind']),(tier,'museum'))
         for pref,name in (('13','東京都'),('27','大阪府'),('14','神奈川県'),('13','未確認の一時会場')):
             self.assertIsNone(register.match({'venue':name,'prefecture':pref}))
+
+    def test_non_person_titles_cannot_earn_a_no_wikidata_score(self):
+        false_names = (
+            'デュエット','共時的星叢','異国へのあこがれ','禅とジブリ','唐物誕生','酒にのまれ',
+            'マリメッコ','トーベ','ムーミン','洋家具','浮世絵','版元たち','職人たち','師たち','そして国芳',
+            '根っこ','書のこれから','神々のすがた','観潮楼歌会','堺緞通','茶碗百点','ビナダム',
+            'Information','BEYOND EARTH','ロビー','アーツ・アンド・クラフツ','画家とモデル',
+            'ジャム・セッション','揺らぐかたち','ジャポニスム','足利樺崎寺','BONBO STARS','盛岡藩領物産','金曜ロードショー','宇宙人神合懇','日本民藝館','HAMADARAKA','バルビゾン派','Barbizon','nezu','inoli','たのしいの世界','夏の展覧','港の誕生','鳥のコレクション',
+        )
+        index = ArtistIndex([{'name':name,'lookup_status':'no_wikidata'} for name in false_names] +
+                            [{'name':'棟方志功','qid':'Q693484','sitelinks':14}])
+        for name in false_names:
+            with self.subTest(name=name):
+                self.assertEqual(index.score([{'title_original':name+'「展示」'}],[])[0],0)
+        self.assertEqual(index.score([{'title_original':'である棟方志功「新作」'}],[])[1][0]['name'],'棟方志功')
+        self.assertEqual(index.score([{'title_original':'トーベとムーミン展'}],[])[0],0)
+        self.assertEqual(index.score([{'title_original':'デュエット と 棟方志功'}],[])[1][0]['name'],'棟方志功')
+
+    def test_exact_artist_identity_can_use_normalized_kanji_and_spaces(self):
+        artists = [{'name':'高麦鴎崎','qid':'Q17','sitelinks':14},
+                   {'name':'金子鴎亭','qid':'Q18','sitelinks':15}]
+        index = ArtistIndex(artists)
+        self.assertEqual(index.score([{'title_original':'髙麥 鷗﨑展'}],[])[1][0]['qid'],'Q17')
+        self.assertEqual(index.score([{'title_original':'金子鷗亭 と 書のこれから'}],[])[1][0]['qid'],'Q18')
+
+    def test_recover_named_artists_from_catalogue_headings_and_credits(self):
+        expected = {
+            'e5e84f9d91fa44b37c04':'竹久夢二','221e82cc71cd7495c423':'円山応挙',
+            '4a5666dd369954fe83b9':'駒井哲郎','5e5f91b28f4126de7ca5':'中西夏之',
+            'ef3c2f4f07db5ef837fb':'横尾忠則','39cd9919f99c54fda709':'岸田劉生',
+            'a943de76552e66feb1f0':'溝口健二','f09ddb99a71751cb63a7':'ユアサエボシ',
+            '8193c0e363aab16d8863':'ヨシタケシンスケ','fb82705bb6689062753d':'きくちちき',
+            '363ec9d24960618b904e':'金子鷗亭','129bbfa3ca797294964c':'水野勝規',
+        }
+        catalogue = read_catalog()
+        rows = public_items({**catalogue,'items':[row for row in catalogue['items']
+                            if row['id'].removeprefix('jp-ex-') in expected]},details=read_details())
+        for id, name in expected.items():
+            with self.subTest(name=name):
+                rec = rows['jp-ex-'+id]['recommendation']
+                self.assertIn(name,rec['artists'])
+                self.assertGreater(rec['importance_assessment'][2]['points'],0)
+
+    def test_catalogue_venues_receive_tiers_and_known_aliases_share_a_place(self):
+        entries = [{'id':'checked','name':'確認美術館','aliases':[],'prefecture':'13','kind':'museum','tier':'A'}]
+        catalogue = [
+            {'venue':name,'country':'JP','prefecture':'13'}
+            for name in ('東京','東京都','','未定','確認美術館','新ギャラリイ','試験博物館','Space Green')
+        ]
+        register = VenueRegister(entries,catalogue)
+        for row in catalogue[:4]:
+            self.assertIsNone(register.match(row))
+        self.assertEqual([register.match(row)['tier'] for row in catalogue[4:]],['A','C','B','D'])
+        register = VenueRegister(load_entries(VENUES,'venues'))
+        for pref, name, alias in (
+            ('20','八ヶ岳美術館','八ヶ岳美術館 原村歴史民俗資料館'),
+            ('25','滋賀県立陶芸の森','滋賀県立陶芸の森 陶芸館'),
+            ('23','名古屋刀剣博物館','名古屋刀剣博物館「名古屋刀剣ワールド」'),
+            ('19','中村キース・ヘリング美術館','中村キース・へリング美術館'),
+            ('13','タカ・イシイギャラリー京橋','タカ・イシイギャラリー'),
+            ('13','トーキョーアーツアンドスペース本郷','トーキョーアーツアンドスペース本郷（TOKAS本郷）'),
+            ('13','UNPEL GALLERY','UNPEL GALLERY（アンペルギャラリー）'),
+        ):
+            with self.subTest(venue=name):
+                self.assertEqual(register.match({'prefecture':pref,'venue':name})['id'],
+                                 register.match({'prefecture':pref,'venue':alias})['id'])
+
+    def test_collections_and_containment_on_the_production_catalogue(self):
+        duplicate_sets = (
+            ('221e82cc71cd7495c423','3c9fd9b1091bfba934e7','f67e77d65dd1fc2dffe0'),
+            ('0d809c96ad4002eb5d15','7973bf72b7e0c68879f6'),
+            ('6d9c0d54365488a5cd83','8b546f9d7ef989d3b012'),
+        )
+        ordinary = ('7ea55aee10ac766567a8','4b8e9727d4661069321b')
+        keys = {key for case in duplicate_sets for key in case} | set(ordinary)
+        catalogue = read_catalog()
+        rows = public_items({**catalogue,'items':[row for row in catalogue['items']
+                            if row['id'].removeprefix('jp-ex-') in keys]},details=read_details())
+        for case in duplicate_sets:
+            self.assertEqual(len({rows['jp-ex-'+id]['duplicate_group'] for id in case}),1)
+        for id in ordinary:
+            rec = rows['jp-ex-'+id]['recommendation']
+            self.assertEqual(rec['group'],'regular')
+            self.assertEqual(rec['importance_assessment'][1]['points'],0)
 
     def test_provisional_is_half_the_confirmed_same_tier_median_and_collections_score_zero(self):
         venue = {'id':'tokyo','name':'東京試験美術館','aliases':['東京試験館'],'prefecture':'13','kind':'museum','tier':'S'}

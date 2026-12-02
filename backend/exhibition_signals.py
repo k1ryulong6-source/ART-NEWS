@@ -5,6 +5,7 @@ import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 from difflib import SequenceMatcher
+from hashlib import sha256
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 from .exhibition_artists import ArtistIndex, name_candidate
@@ -68,7 +69,10 @@ def venue_name_key(value):
     name = unicodedata.normalize('NFKC', value or '').strip()
     name = re.sub(r'^(?:【[^】]+】|\[[^\]]+\])\s*', '', name)
     name = re.sub(r'\(([^()]*)\)', lambda match: '' if ADDRESS.search(match[1]) else match[0], name)
-    return normalized(name.replace('®', ''))
+    # Fold hiragana/katakana spellings in venue names without dropping
+    # building, branch, or room identifiers.
+    return normalized(''.join(chr(ord(char) + 0x60) if 'ぁ' <= char <= 'ゖ' else char
+                              for char in name.replace('®', '')))
 
 
 def edition_titles(value):
@@ -96,6 +100,11 @@ def edition_titles(value):
     return full, variants - {''}
 
 
+def title_contains(first, second):
+    short, long = sorted((first, second), key=len)
+    return len(short) >= 3 and short in long
+
+
 def title_similarity(first, second):
     if len(first) < 6 or len(second) < 6 or set(re.findall(r'\d+', first)) != set(re.findall(r'\d+', second)):
         return 0
@@ -110,7 +119,7 @@ def same_edition(first, second):
     if any(len(text) >= 3 for text in parts_left & parts_right):
         return True
     short, long = sorted((left, right), key=len)
-    if len(short) >= 5 and short in long:
+    if title_contains(short, long):
         return True
     for short_key, long_title in ((parts_left, right), (parts_right, left)):
         if any(4 <= len(key) <= 6 and long_title.startswith(key) and (key + '展' in short_key)
@@ -128,26 +137,83 @@ def load_entries(path, key):
     return json.loads(path.read_text(encoding='utf-8'))[key] if path.is_file() else []
 
 
+UNLOCATED_VENUE = re.compile(
+    r'^(?:未定|未詳|未発表|不明|会場(?:未定|非公開)|複数会場|各会場|各地|各所|各館|'
+    r'オンライン(?:開催)?|ネット配信|tba|tbc|tobeadvised|online|variousvenues|'
+    r'都内各所|市内各所|市内全域|日本全国|全国|日本国内|日本|japan)$', re.I,
+)
+GALLERY_VENUE = re.compile(r'ギャラリ[ーイィ]|ギャルリ[ーイィ]|ぎゃらり|画廊|\bgaller(?:y|ie|ies)\b', re.I)
+MUSEUM_VENUE = re.compile(
+    r'美術館|博物館|ﾐｭｰｼﾞｱﾑ|ミュージアム|資料館|記念館|彫刻館|\bmuseum\b', re.I,
+)
+ART_CENTRE_VENUE = re.compile(r'芸術センター|アートセンター|\barts? cent[er]+\b', re.I)
+
+
 class VenueRegister:
-    def __init__(self, venues):
+    def __init__(self, venues, catalogue=()):
+        self.venues = [dict(venue, aliases=list(venue.get('aliases', []))) for venue in venues]
         self.aliases = defaultdict(list)
-        self.prefectures = {venue_name_key(name) for _, name, *_ in config()['prefectures']}
-        for venue in venues:
-            for alias in [venue['name'], *venue.get('aliases', [])]:
-                self.aliases[venue_name_key(alias)].append(venue)
+        prefectures = config()['prefectures']
+        self.prefectures = {venue_name_key(name) for entry in prefectures for name in entry[1:]}
+        self.prefectures.update(venue_name_key(re.sub(r'[都府県]$', '', name)) for _, name, *_ in prefectures)
+        for venue in self.venues:
+            self._index(venue)
+        for row in sorted(catalogue, key=lambda item: (item.get('prefecture') or '', item.get('venue') or '')):
+            if row.get('country') == 'JP':
+                self._catalogue_venue(row)
+
+    def _index(self, venue):
+        for name in [venue['name'], *venue['aliases']]:
+            self.aliases[venue_name_key(name)].append(venue)
+
+    def _place_key(self, name):
+        key = venue_name_key(name)
+        if key and key not in self.prefectures and not UNLOCATED_VENUE.fullmatch(key):
+            return key
+        return ''
 
     def match(self, row):
         if row.get('country') not in (None, 'JP'):
             return None
         for name in (row.get('venue_name'), row.get('venue')):
-            key = venue_name_key(name)
-            if not key or key in self.prefectures:
+            key = self._place_key(name)
+            if not key:
                 continue
             exact = {v['id']: v for v in self.aliases.get(key, [])
                      if not row.get('prefecture') or v.get('prefecture') == row['prefecture']}
             if len(exact) == 1:
                 return next(iter(exact.values()))
         return None
+
+    def _catalogue_venue(self, row):
+        name = row.get('venue')
+        pref, key = row.get('prefecture'), self._place_key(name)
+        if not pref or not key:
+            return
+        if match := self.match(row):
+            if name not in (match['name'], *match['aliases']):
+                match['aliases'].append(name)
+                self.aliases[key].append(match)
+            return
+        # A conflicting alias in this prefecture requires identity review.
+        if any(venue['prefecture'] == pref for venue in self.aliases[key]):
+            return
+        text = unicodedata.normalize('NFKC', name)
+        if GALLERY_VENUE.search(text):
+            kind, tier = 'gallery', 'C'
+        elif MUSEUM_VENUE.search(text):
+            kind, tier = 'museum', 'B'
+        elif ART_CENTRE_VENUE.search(text):
+            kind, tier = 'arts_centre', 'B'
+        else:
+            kind, tier = 'other', 'D'
+        identity = sha256(f'{pref}\0{key}'.encode()).hexdigest()[:20]
+        venue = {'id': 'jp-venue-' + identity, 'name': name, 'aliases': [],
+                 'prefecture': pref, 'kind': kind, 'tier': tier,
+                 'tier_reason': '目录场馆按设施类型归级。',
+                 'sources': ['data/exhibitions-jp.json']}
+        self.venues.append(venue)
+        self._index(venue)
 
 
 def editorial_path(url):

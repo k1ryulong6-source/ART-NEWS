@@ -5,6 +5,8 @@ import csv
 import json
 import sys
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
+from itertools import combinations
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,13 +14,13 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.exhibition_assets import public_items
 from backend.exhibition_details import read_details
-from backend.exhibition_priority import collection
-from backend.exhibition_signals import VENUES, VenueRegister, load_entries
+from backend.exhibition_priority import collection, edition_window
+from backend.exhibition_signals import VENUES, VenueRegister, edition_titles, load_entries
 from backend.exhibitions import read_catalog
 from backend.snapshot_files import read_snapshot
 from backend.storage import ROOT
 
-FIELDS = ['id','展名','场馆','tier','V','P','A','M','总分','是否暂估','报道数']
+FIELDS = ['id','展名','场馆','tier','V','P','A','M','总分','是否暂估','报道数','分组','艺术家']
 STATUS = {'cancelled','postponed','needs_confirmation','tentative'}
 
 
@@ -29,6 +31,7 @@ def reports(day, directory):
                          sources=snapshot['sources'])
     register = VenueRegister(load_entries(VENUES,'venues'))
     unmatched = defaultdict(list)
+    windows = defaultdict(list)
     for row in items.values():
         if row.get('country') == 'JP' and not register.match(row):
             unmatched[(row.get('venue') or '',row.get('prefecture') or '')].append(row['id'])
@@ -42,7 +45,9 @@ def reports(day, directory):
             and row.get('status') not in STATUS and (row.get('start_date') or '9999')<=day<=(row.get('end_date') or '')]
     active = [row for row in live if row.get('recommendation') and row.get('duplicate_group',row['id'])==row['id']]
     active.sort(key=lambda row:(-row['recommendation']['importance_score'],row['id']))
-    counters = Counter()
+    counters = Counter({key: 0 for key in ('major', 'worth', 'gallery', 'regular', 'artist_auto',
+                                           'artist_matched', 'artist_no_wikidata', 'artist_lookup_pending',
+                                           'report_auto', 'exactly_35', 'worth_collection', 'worth_event')})
     with (directory/'exhibition-scores.csv').open('w',encoding='utf-8',newline='') as stream:
         writer = csv.writer(stream,lineterminator='\n')
         writer.writerow(FIELDS)
@@ -50,18 +55,34 @@ def reports(day, directory):
             rec=row['recommendation']
             v,p,a,m=[x['points'] for x in rec['importance_assessment']]
             writer.writerow([row['id'],row['title_original'],row.get('venue'),rec['venue_tier'],v,p,a,m,
-                             rec['importance_score'],'是' if rec['provisional'] else '否',len(rec['reports'])])
+                             rec['importance_score'],'是' if rec['provisional'] else '否',len(rec['reports']),
+                             rec['group'], ' / '.join(rec['artists'])])
             counters[rec['group']] += 1
             counters['artist_auto'] += a > 0
+            counters['artist_' + rec['artist_status']] += 1
             counters['report_auto'] += m > 0
             counters['exactly_35'] += rec['importance_score'] == 35
             counters['worth_collection'] += rec['group']=='worth' and collection(row)
+            counters['worth_event'] += rec['group']=='worth' and bool(row.get('related_event'))
+            window = edition_window(row, register.match(row))
+            if len(window) == 3:
+                windows[window].append(row)
+    similar = []
+    for rows in windows.values():
+        for a, b in combinations(rows, 2):
+            first, second = (edition_titles(row['title_original'])[0] for row in (a, b))
+            ratio = SequenceMatcher(None, first, second, autojunk=False).ratio()
+            if first and second and ratio >= 0.9:
+                similar.append({'ids':[a['id'],b['id']], 'titles':[a['title_original'],b['title_original']],
+                                'venue':a.get('venue'), 'ratio':round(ratio, 4)})
     return items, {
         'as_of_tokyo':day,'catalogue_generated_at':catalogue['generated_at'],'snapshot_at':snapshot['snapshot_at'],
         'japan_active_before_dedup_and_events':len(live),'japan_active_rankable':len(active),
         'related_events_excluded':sum(bool(row.get('related_event')) for row in live),
         'national_duplicate_rows_excluded':sum(row.get('duplicate_group',row['id'])!=row['id'] for row in live),
         'unmatched_venue_keys':len(unmatched),'unmatched_records':sum(map(len,unmatched.values())),
+        'similar_pairs_at_least_0_9':len(similar), 'similar_pairs':similar,
+        'venue_counts':dict(Counter(v['tier'] for v in load_entries(VENUES,'venues'))),
         **counters
     }
 

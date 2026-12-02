@@ -5,7 +5,7 @@ import unicodedata
 from collections import defaultdict
 from statistics import median
 
-from .exhibition_signals import ARTISTS, VENUES, ArtistIndex, ReportIndex, VenueRegister, load_entries, title_core
+from .exhibition_signals import ARTISTS, VENUES, ArtistIndex, ReportIndex, VenueRegister, edition_titles, load_entries, same_edition, title_core, venue_name_key
 from .exhibitions import normalized
 from .storage import ROOT
 
@@ -13,7 +13,14 @@ POLICY = ROOT / 'config/exhibition-priority.json'
 FACTS = ROOT / 'config/exhibition-programme-facts.json'
 DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 RETROSPECTIVE = re.compile(r'回顧展|\bretrospective\b', re.I)
-REGULAR_COLLECTION = re.compile(r'^(?:\[[^\]]{1,22}\]\s*)?(?:所蔵作品(?:展|展示)\s*)?(?:(?:MOMAT|MOT|TOP|常設)?\s*コレクション(?:展|展示|ルーム|ギャラリー|[\s：:ⅠⅡⅢIV0-9「]|$)|常設(?:展|展示))', re.I)
+REGULAR_COLLECTION = re.compile(
+    r'常設(?:展|展示)|(?:所蔵(?:品|作品)|館蔵品|収蔵品)(?:展|展示)|'
+    r'コレクション(?:展|展示|ルーム|ギャラリー|選|ing)|'
+    r'^(?:(?:MOMAT|MOT|TOP)\s*)?コレクション(?:[\s:ⅠⅡⅢIV0-9「]|$)|'
+    r'(?:第\s*)?(?:[0-9]+|[IVX]+|[一二三四五六七八九十]+)\s*期(?:\b|[：:・、\s]|$)|'
+    r'^特集(?:展示|陳列|[\s:「『]|$)|毎月\s*\d{1,2}(?:日|のつく日)', re.I)
+SPECIAL_COLLECTION = re.compile(r'特別展|特別企画展|企画展|周年記念|ゴールドマン[ ・]*コレクション')
+COLLECTION_OWNER = re.compile(r'([^\s「」『』:―、]{2,30}(?:美術館|博物館|財団))\s*(?:の|所蔵の?)?\s*(?=コレクション|所蔵|収蔵)')
 NIGHT_EVENT = re.compile(r'^(?:ZEN NIGHT TOKYO|ナイトミュージアム|ミュージアムナイト|夜間開館|夜間特別開館|特別夜間開館|ナイトツアー|Museum Night|Night at the Museum)', re.I)
 VENUE_POINTS = {'S': 25, 'A': 18, 'B': 10, 'C': 6, 'D': 2}
 AXES = [('场馆分量', 25), ('展览事实', 40), ('艺术家分量', 20), ('独立报道', 15)]
@@ -27,8 +34,9 @@ PROGRAMME_FACTS = (
 )
 EVENT_LABELS = {'講座': '讲座', '連続講座': '讲座', '講演会': '讲座', 'トークイベント': '讲座',
                 'ワークショップ': '工作坊', 'シンポジウム': '座谈会', 'ギャラリートーク': '讲座',
-                'アーティストトーク': '讲座', 'ナイトイベント': '夜间活动', '朗読会': '朗读会'}
-EVENT_TITLE = re.compile(r'^(' + '|'.join(EVENT_LABELS) + r'|workshop|talk|lecture)(?:[\s:：「『【(]|$)', re.I)
+                'アーティストトーク': '讲座', 'ナイトイベント': '夜间活动', '朗読会': '朗读会', '講演': '讲座', '講演と対談': '讲座', '上映会': '放映',
+                'ナイトツアー': '夜间活动'}
+EVENT_TITLE = re.compile(r'^(?:連動|関連|記念|公開)?(?:第\d+回[\s:：]*)?(' + '|'.join(EVENT_LABELS) + r'|workshop|talk|lecture)(?:[\s:：「『【(]|$)', re.I)
 EXHIBITION_TITLE = re.compile(r'展示|展覧会|企画展|特別展|個展|回顧展|作品展|美術展')
 EXHIBIT_CONTEXT = re.compile(r'本展|展示|出品|本企画|展覧会')
 PUBLISHER_ATTRIBUTION = re.compile(r'^(?:[（(【]\s*)?(?:公式サイト|主催者発表|主催者提供)(?:から|より)?(?:\s*[）)】])?\s*$')
@@ -59,7 +67,7 @@ def related_event(row, evidence):
     if row.get('related_event'):
         return row['related_event']
     for item in evidence:
-        title = edition_text(item.get('title'))
+        title = title_core(unicodedata.normalize('NFKC', item.get('title') or '')).lstrip('「『')
         if NIGHT_EVENT.search(title):
             return '夜间活动'
         label = EVENT_TITLE.match(title)
@@ -72,45 +80,61 @@ def related_event(row, evidence):
     return None
 
 
+def special_collection(row):
+    title = edition_text(row.get('title_original'))
+    venue = venue_name_key(row.get('venue'))
+    return bool(SPECIAL_COLLECTION.search(title)) or any(
+        venue and venue_name_key(owner[1]) not in venue and not re.search(r'本館|当館', owner[1])
+        for owner in COLLECTION_OWNER.finditer(title)
+    )
+
+
 def collection(row):
-    title = title_core(edition_text(row.get('title_original')))
+    if special_collection(row):
+        return False
+    original = edition_text(row.get('title_original'))
     venue = edition_text(row.get('venue'))
+    title = re.sub(r'^\[[^\]]{1,45}\]\s*', '', original)
     if venue and title.startswith(venue):
         title = title[len(venue):].lstrip()
-    return 'permanent' in row.get('flags', ()) or bool(REGULAR_COLLECTION.match(title))
+    return 'permanent' in row.get('flags', ()) or bool(REGULAR_COLLECTION.search(title))
 
 
-def edition_groups(items, venues, declared, artist_index):
+def edition_window(row, venue):
+    place = (venue or {}).get('id') or row.get('venue_id')
+    start, end = row.get('start_date') or '', row.get('end_date') or ''
+    if place and DATE.fullmatch(start) and DATE.fullmatch(end) and not row.get('date_conflict'):
+        return place, start, end
+    return 'record', row['id']
+
+
+def edition_groups(items, venues, declared):
     windows = defaultdict(list)
     for row in items:
-        venue = venues[row['id']]
-        place = (venue or {}).get('id') or row.get('venue_id')
-        start, end = row.get('start_date') or '', row.get('end_date') or ''
-        if place and DATE.fullmatch(start) and DATE.fullmatch(end) and not row.get('date_conflict'):
-            windows[(place, start, end)].append(row)
-        else:
-            windows[('record', row['id'])].append(row)
+        windows[edition_window(row, venues[row['id']])].append(row)
     for rows in windows.values():
+        signatures = {row['id']: edition_titles(row.get('title_original')) for row in rows}
+        labels = {row['id']: related_event(row, observations(row)) for row in rows}
         groups = []
-        for row in sorted(rows, key=lambda item: -len(title_core(item.get('title_original')))):
-            key = normalized(title_core(row.get('title_original')))
-            named_title = 4 <= len(key) < 6 and key in artist_index.aliases and len({
-                artist['qid'] for artist in artist_index.aliases[key]}) == 1
-            matches = []
+        for row in sorted(rows, key=lambda member: (-len(signatures[member['id']][0]), member['id'])):
+            id = row['id']
+            matching = []
             for group in groups:
-                other = group[0]
-                longest = normalized(title_core(other.get('title_original')))
-                if declared.get(row['id']) and declared[row['id']] == declared.get(other['id']):
-                    matches.append(group)
-                elif ((len(key) >= 6 or named_title) and key in longest
-                      and all(key in other_key or other_key in key for other_key in (
-                          normalized(title_core(member.get('title_original'))) for member in group[1:]))
-                      and related_event(row, observations(row)) == related_event(other, observations(other))):
-                    matches.append(group)
-            if len(matches) == 1:
-                matches[0].append(row)
-            else:
+                if any(labels[id] == labels[member['id']] and (
+                    (declared.get(id) and declared[id] == declared.get(member['id']))
+                    or same_edition(signatures[id], signatures[member['id']])
+                ) for member in group):
+                    matching.append(group)
+            if not matching:
                 groups.append([row])
+                continue
+            # Multiple strong links form one edition, e.g. a clean short
+            # heading connects two versions with different subtitles.
+            target, *others = matching
+            target.append(row)
+            for other in others:
+                target.extend(other)
+                groups.remove(other)
         yield from groups
 
 
@@ -190,7 +214,7 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
                 and (items[id].get('start_date'), items[id].get('end_date')) == (review['start_date'], review['end_date'])}
     venue_matches = {id: register.match(row) for id, row in items.items()}
     scored, samples = [], defaultdict(list)
-    for group in edition_groups(items.values(), venue_matches, declared, artist_index):
+    for group in edition_groups(items.values(), venue_matches, declared):
         ordered = sorted(group, key=lambda row: (not row.get('official'), -len(observations(row)), not row.get('image_url'), row['id']))
         row = ordered[0]
         evidence = [item for member in group for item in observations(member)]
@@ -210,7 +234,7 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
         level = (venue or {}).get('tier')
         review = next((reviews[m['id']] for m in ordered if m['id'] in declared), None)
         official, public = matched_intros(ordered, introductions or {})
-        is_collection = any(collection(member) for member in group)
+        is_collection = any(collection(member) for member in group) and not any(special_collection(member) for member in group)
         m, reports = press.match(ordered, venue, evidence)
         primary_facts = current_programme(official, ordered) if official else []
         if is_collection:
@@ -226,8 +250,6 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
         text.extend(p for intro in public if any(PUBLISHER_ATTRIBUTION.fullmatch(p.strip())
                                                 for p in intro['paragraphs'][-4:])
                     for p in intro['paragraphs'])
-        if review:
-            text.extend(fact['quote'] for fact in review['facts'])
         a, people, artist_status = artist_index.score(ordered, text)
         scored.append((ordered, level, is_collection, facts, programme, a, people, artist_status, m,
                        [report['url'] for report in reports], bool(review)))
@@ -251,14 +273,18 @@ def add_recommendations(items, policy=None, *, introductions=None, news=(), sour
             tier, category = 2, 'worth'
         else:
             tier, category = 1, 'regular'
+        qid = next((person['qid'] for person in people if person.get('qid')), None)
         rec = {
             'tier': tier, 'group': category, 'importance_score': score, 'venue_tier': level,
             'importance_assessment': [{'label': label, 'weight': weight, 'points': value}
                                       for (label, weight), value in zip(AXES, (v, p, a, m), strict=True)],
             'provisional': provisional, 'programme_facts': facts, 'reports': reports,
             'artists': [person['name'] for person in people], 'artist_status': artist_status,
-            'artist_evidence': ' · '.join(f"{person['name']}（{person['sitelinks']} 个 Wikidata sitelinks）" for person in people),
-            'artist_url': 'https://www.wikidata.org/wiki/' + people[0]['qid'] if people else None,
+            'artist_evidence': ' · '.join(
+                f"{person['name']}（{person['sitelinks']} 个 Wikidata sitelinks）" if person.get('qid') else
+                f"{person['name']}（{'Wikidata 未找到同名条目' if person.get('lookup_status') == 'no_wikidata' else '待核对'}）"
+                for person in people),
+            'artist_url': 'https://www.wikidata.org/wiki/' + qid if qid else None,
             'reason': facts[0]['reason'] if facts else '', 'url': facts[0]['url'] if facts else None,
             'dates_verified': verified, 'manual_delta': delta, 'manual_reasons': [o['reason'] for o in overrides_for_show],
         }

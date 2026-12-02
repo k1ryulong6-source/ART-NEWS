@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh the Wikidata cache used by offline exhibition scoring."""
+"""Resolve extracted credit names with public Wikidata and save an offline cache."""
 import argparse
 import json
 import re
@@ -11,147 +11,169 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.exhibition_artists import display_text, exhibition_artist_names, name_candidate
 from backend.exhibition_details import read_details
+from backend.exhibition_priority import matched_intros, PUBLISHER_ATTRIBUTION
+from backend.exhibition_signals import ARTISTS, load_entries
 from backend.exhibitions import normalized, read_catalog
-from backend.exhibition_signals import ARTISTS, ATTRIBUTION
+from backend.storage import ROOT
+from backend.snapshot_files import read_snapshot
 
 SPARQL = 'https://query.wikidata.org/sparql'
+KANJI_FORMS = str.maketrans('髙邉邊濵彌', '高辺辺浜弥')
 USER_AGENT = 'CultureDesk/1.0 (https://mujianrest.work/; monthly public Wikidata cache)'
-JOBS = ('Q1028181', 'Q483501', 'Q1281618', 'Q33231', 'Q42973', 'Q191633',
-        'Q15296811', 'Q3391743', 'Q2385298', 'Q644687', 'Q1674421', 'Q10862983',
-        'Q11569986', 'Q1925963', 'Q5322166', 'Q627325', 'Q18074503', 'Q7541856',
-        'Q33082999', 'Q18216771', 'Q16947657', 'Q21477194', 'Q21550489', 'Q266569',
-        'Q3303330', 'Q2707485', 'Q3400050', 'Q1437754', 'Q2519376', 'Q10774753',
-        'Q222344', 'Q1323191', 'Q2865798', 'Q10373653', 'Q1114448', 'Q957729',
-        'Q111853588', 'Q715301', 'Q329439', 'Q3658608', 'Q10694573', 'Q1062952',
-        'Q22343478', 'Q109517242', 'Q11479517', 'Q1229025', 'Q67200599', 'Q7016454',
-        'Q56673616', 'Q16485594', 'Q28933278')
-KANJI = re.compile(r'[㐀-鿿々]{3,9}')
-KATAKANA = re.compile(r'[ァ-ヺー]{2,}(?:[・＝][ァ-ヺー]{2,}){1,3}')
-COMPACT_NAME = re.compile(r'([ァ-ヺー]{3,13}|[ぁ-ゖ]{2,7}[㐀-鿿々]{1,4}|[㐀-鿿々]{2,5}[ぁ-ゖ]{2,6})(?=\s*(?:個展|回顧展|作品展|展|[「《｜]))')
-NAME = re.compile(r'[A-Z][A-Za-zÀ-ÿ-]{1,}(?:[ .’-]+[A-Z][A-Za-zÀ-ÿ-]{1,}){1,3}')
-QID = re.compile(r'Q[1-9][0-9]*')
+JOBS = set('''
+Q1028181 Q483501 Q1281618 Q33231 Q42973 Q191633 Q15296811 Q3391743
+Q2385298 Q644687 Q1674421 Q10862983 Q11569986 Q1925963 Q5322166
+Q627325 Q18074503 Q7541856 Q33082999 Q18216771 Q16947657 Q21477194
+Q21550489 Q266569 Q3303330 Q2707485 Q3400050 Q1437754 Q2519376
+Q10774753 Q222344 Q1323191 Q2865798 Q10373653 Q1114448 Q957729
+Q111853588 Q715301 Q329439 Q3658608 Q10694573 Q1062952 Q22343478
+Q109517242 Q11479517 Q1229025 Q67200599 Q7016454 Q56673616 Q16485594
+Q28933278 Q175151 Q212980 Q189290 Q1650915 Q639669 Q205375 Q3501317
+Q1209498 Q15980158 Q3665646 Q169470 Q12362622 Q2854222
+'''.split())
 
 
-def candidate_texts(catalogue, details):
-    for row in catalogue['items']:
+def candidate_names(catalogue, details, events=()):
+    result = {}
+    rows = catalogue['items'] + [row for row in events if row.get('event_type') == 'exhibition' and not row.get('is_demo')]
+    for row in rows:
         if row.get('country') != 'JP':
             continue
-        yield row.get('title_original', '')
-        for ev in row.get('evidence', []):
-            yield ev.get('title', '')
-        saved = details['entries'].get(row['id'], {})
-        if any(ev.get('official') and ev.get('url') == saved.get('url') for ev in row.get('evidence', [])):
-            lines = saved.get('paragraphs', [])
-            yield from lines[:3]
-            yield from (line for line in lines[3:] if ATTRIBUTION.search(line))
+        official, public = matched_intros([row], details['entries'])
+        official.extend(intro for intro in public if any(PUBLISHER_ATTRIBUTION.fullmatch(p.strip())
+                                                         for p in intro['paragraphs'][-4:]))
+        paragraphs = [display_text(p) for intro in official for p in intro['paragraphs']]
+        names, _ = exhibition_artist_names([row], paragraphs)
+        for name in names:
+            key = normalized(name)
+            display, forms = result.setdefault(key, (name, set()))
+            forms.update((display, name, name.translate(KANJI_FORMS)))
+            if not name.isascii():
+                forms.add(name.replace(' ', ''))
+                # A bilingual credit with life dates ties an alternate
+                # romanization to the full exhibition name.
+                credit = re.compile(re.escape(name) + r'\s*\(([^()/]{3,60}?)\s*(?:[/,]\s*)?\d{4}\s*[-~–—]')
+                for paragraph in paragraphs[:6]:
+                    match = credit.search(paragraph)
+                    if match and (alias := name_candidate(match[1].strip())) and alias.isascii():
+                        forms.add(alias)
+    return result
 
 
-def candidates(texts):
-    values = set()
-    for text in texts:
-        lead = text[:280]
-        values.update(KATAKANA.findall(lead))
-        values.update(COMPACT_NAME.findall(lead))
-        values.update(NAME.findall(lead))
-        for match in KANJI.finditer(lead):
-            token = match[0]
-            values.add(token)
-            # 展, 作, etc. are often joined directly to an artist's name.
-            for n in (3, 4, 5):
-                if n < len(token):
-                    values.add(token[:n])
-                    values.add(token[-n:])
-    return sorted(values)
-
-
-def request_tsv(query):
+def request_rows(query):
     url = SPARQL + '?' + urlencode({'query': query})
-    request = Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'text/tab-separated-values'})
-    with urlopen(request, timeout=65) as response:
-        data = response.read().decode('utf-8')
-    lines = data.splitlines()
-    if not lines or lines[0] != '?human\t?name\t?links':
-        raise ValueError('Unexpected Wikidata response')
-    for line in lines[1:]:
-        parts = line.split('\t')
-        if len(parts) != 3:
-            continue
-        uri, label, links = parts
-        qid = uri.rstrip('>').rsplit('/', 1)[-1]
-        match = re.fullmatch(r'("(?:[^"\\]|\\.)*")(?:@(ja|en))?', label)
-        if QID.fullmatch(qid) and match and links.isdecimal():
-            yield qid, json.loads(match[1]), int(links)
+    request = Request(url, headers={'User-Agent': USER_AGENT, 'Accept': 'application/sparql-results+json'})
+    with urlopen(request, timeout=36) as response:
+        result = json.load(response)
+    return result['results']['bindings']
 
 
-def label_query(values):
-    labels = ' '.join(json.dumps(value, ensure_ascii=False) + '@' + ('ja' if not value.isascii() else 'en')
-                      for value in values)
-    jobs = ' '.join('wd:' + job for job in JOBS)
-    return (f'SELECT DISTINCT ?human ?name ?links WHERE {{ VALUES ?name {{ {labels} }} '
-            f'?human (rdfs:label|skos:altLabel) ?name; wikibase:sitelinks ?links; wdt:P31 wd:Q5. '
-            f'VALUES ?job {{ {jobs} }} ?human wdt:P106 ?job. }}')
+def lookup_query(entries, archived):
+    # Query complete labels and aliases for each extracted candidate.
+    values = set()
+    for name, supplied in entries:
+        forms = set(supplied)
+        if (entry := archived.get(normalized(name))) and entry.get('qid'):
+            forms.update(form for form in [entry['name'], *entry.get('aliases', [])]
+                         if normalized(form) == normalized(name))
+        for form in forms:
+            values.update((form, lang) for lang in ('ja','en','zh'))
+    terms = ' '.join(json.dumps(form, ensure_ascii=False) + '@' + lang for form, lang in sorted(values))
+    return ('SELECT ?human ?name ?links (GROUP_CONCAT(DISTINCT STR(?job);separator=" ") AS ?jobs) '
+            f'WHERE {{ VALUES ?name {{ {terms} }} '
+            '?human (rdfs:label|skos:altLabel) ?name; wikibase:sitelinks ?links; wdt:P31 wd:Q5. '
+            'OPTIONAL { ?human wdt:P106 ?job. } } GROUP BY ?human ?name ?links')
 
 
-def occupation_query(job):
-    return ('SELECT ?human ?name ?links WHERE { '
-            f'?human wdt:P106 wd:{job}; rdfs:label ?name; wikibase:sitelinks ?links. '
-            'FILTER(LANG(?name)="ja") } LIMIT 18000')
+def lookup_batch(entries, archived):
+    bindings = request_rows(lookup_query(entries, archived))
+    indexed = {}
+    for item in bindings:
+        key = normalized(item['name']['value'])
+        qid = item['human']['value'].rsplit('/', 1)[-1]
+        jobs = {link.rsplit('/', 1)[-1] for link in item['jobs']['value'].split()} if 'jobs' in item else set()
+        indexed.setdefault(key, {})[qid] = (int(item['links']['value']), jobs)
+    result = {}
+    for name, forms in entries:
+        key = normalized(name)
+        previous = archived.get(key, {})
+        identities = {qid:data for form in forms for qid,data in indexed.get(normalized(form), {}).items()}
+        # Within an exact-name collision, retain a previously verified identity
+        # or require a single human with a relevant occupation.
+        known = previous.get('qid')
+        choices = {qid: count for qid, (count, jobs) in identities.items() if jobs & JOBS or qid == known}
+        if known and known in choices:
+            choices = {known: choices[known]}
+        if len(choices) == 1:
+            qid, count = next(iter(choices.items()))
+            result[key] = {'name': name, 'qid': qid, 'sitelinks': count}
+        elif not identities:
+            if not known:
+                result[key] = {'name': name, 'lookup_status': 'no_wikidata'}
+        else:
+            result[key] = {'name': name, 'lookup_status': 'ambiguous'}
+    return result
 
 
-def existing_query(qids):
-    values = ' '.join('wd:' + qid for qid in qids if QID.fullmatch(qid))
-    return (f'SELECT ?human ?name ?links WHERE {{ VALUES ?human {{ {values} }} '
-            '?human rdfs:label ?name; wikibase:sitelinks ?links. FILTER(LANG(?name) IN ("ja", "en")) }')
-
-
-def refresh(path, *, broad=False):
-    texts = list(candidate_texts(read_catalog(), read_details()))
-    names = candidates(texts)
-    wanted = {normalized(name) for name in names}
-    corpus = '\n'.join(normalized(txt) for txt in texts)
-    archived = json.loads(path.read_text()) if path.exists() else {'artists': []}
-    collected = {a['qid']: a for a in archived['artists']}
-    qids = sorted(collected)
-    query_batches = [existing_query(qids[start:start+100]) for start in range(0,len(qids),100)]
-    query_batches.extend(label_query(names[start:start+100]) for start in range(0,len(names),100))
-    if broad:
-        query_batches[:0] = [occupation_query(job) for job in JOBS]
+def refresh(path):
+    catalogue, details = read_catalog(), read_details()
+    snapshot = read_snapshot(ROOT/'data/live.json')
+    candidates = candidate_names(catalogue, details, snapshot['events'])
+    archived = {}
+    for entry in load_entries(path, 'artists'):
+        for name in (entry['name'], *entry.get('aliases', [])):
+            key = normalized(name)
+            if key in archived and archived[key].get('qid') != entry.get('qid'):
+                archived[key] = {}
+            else:
+                archived[key] = entry
+    for key, entry in archived.items():
+        if key in candidates and entry.get('verified_name') and entry.get('credit_url'):
+            candidates[key][1].add(entry['verified_name'])
+    entries = sorted(candidates.values())
+    batches = [entries[i:i+12] for i in range(0, len(entries), 12)]
     errors = []
-    fresh = set()
-    def download(q):
-        try:
-            return list(request_tsv(q)), None
-        except (OSError, ValueError) as error:
-            return [], str(error)
+    fresh = {}
+    def download(batch):
+        for _ in range(2):
+            try:
+                return lookup_batch(batch, archived), None
+            except (OSError, ValueError, KeyError) as error:
+                failure = str(error)
+        return {}, failure
     with ThreadPoolExecutor(max_workers=3) as workers:
-        for rows, error in workers.map(download, query_batches):
+        for results, error in workers.map(download, batches):
             if error:
                 errors.append(error)
-                continue
-            for qid, name, count in rows:
-                key = normalized(name)
-                if len(key) < 3 or (qid not in collected and key not in wanted and key not in corpus):
-                    continue
-                entry = collected.setdefault(qid, {'qid':qid,'name':name,'aliases':[],'sitelinks':count})
-                entry['sitelinks'] = count
-                if name != entry['name'] and name not in entry['aliases']:
-                    entry['aliases'].append(name)
-                fresh.add(qid)
+            fresh.update(results)
     if not fresh:
-        raise RuntimeError(f'Wikidata refresh saved no entities: {errors[:4]}')
-    value = {'schema_version':1, 'updated_at':datetime.now(timezone.utc).isoformat(), 'source':SPARQL,
-             'attempted_queries':len(query_batches), 'failed_queries':len(errors), 'refreshed_entities':len(fresh),
-             'artists':sorted(collected.values(),key=lambda entry:entry['qid'])}
+        raise RuntimeError(f'Wikidata refresh saved no results: {errors[:4]}')
+    if errors:
+        print(f'Wikidata query failures: {sorted(set(errors))[:6]}', file=sys.stderr, flush=True)
+    entries = []
+    for key, (name, _) in sorted(candidates.items()):
+        entry = fresh.get(key) or archived.get(key)
+        if entry and entry.get('qid'):
+            record = {'name': name, 'qid': entry['qid'], 'sitelinks': entry['sitelinks']}
+            previous = archived.get(key, {})
+            if previous.get('qid') == entry['qid'] and previous.get('credit_url'):
+                record.update(verified_name=previous['verified_name'], credit_url=previous['credit_url'])
+            entries.append(record)
+        elif entry and entry.get('lookup_status') in ('no_wikidata', 'ambiguous'):
+            entries.append({'name': name, 'lookup_status': entry['lookup_status']})
+    value = {'schema_version':2, 'updated_at':datetime.now(timezone.utc).isoformat(), 'source':SPARQL,
+             'candidate_names':len(candidates), 'attempted_queries':len(batches), 'failed_queries':len(errors),
+             'artists':entries}
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
     tmp.replace(path)
-    print(f"{len(fresh)} refreshed artists; {len(errors)}/{len(query_batches)} queries failed", flush=True)
+    print(f"{len(fresh)} current results for {len(candidates)} candidates; {len(errors)}/{len(batches)} queries failed", flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=ARTISTS)
-    parser.add_argument('--broad',action='store_true',help='also search Japanese labels for visual-art occupations')
     args = parser.parse_args()
-    refresh(args.output,broad=args.broad)
+    refresh(args.output)

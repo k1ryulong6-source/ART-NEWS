@@ -1,0 +1,42 @@
+name: Refresh exhibition artist notability
+on:
+  schedule:
+    - cron: '23 19 1 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: exhibition-artist-notability
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Refresh the public Wikidata cache
+        run: python scripts/refresh_artist_notability.py
+      - name: Propose a cache-only update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- data/artist-notability.json; then exit 0; fi
+          branch="automation/artist-notability-$(TZ=Asia/Tokyo date +%Y-%m)"
+          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git config user.name 'Culture Desk exhibition updater'
+            git config user.email 'updater@users.noreply.github.com'
+            git switch -c "$branch"
+            git add -- data/artist-notability.json
+            git commit -m 'Refresh public Wikidata artist notability'
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create --base main --head "$branch" --title 'Refresh exhibition artist notability' \
+              --body 'Refresh the offline artist cache from Wikidata. Exhibition builds continue to read the checked-in data.'
+          fi

@@ -191,8 +191,14 @@ def create_app(db_path=None):
                 WHERE e.is_demo=0 AND e.event_type='exhibition' AND c.image_url<>''
                 ORDER BY c.published_at
             """)}
+            news = [dict(row) for row in db.execute("""
+                SELECT canonical_url, source_id, channel, language, published_at, title_original, title_zh,
+                       translated_title_zh, excerpt_original, article_author, SUBSTR(article_text, 1, 3200) AS article_text
+                FROM content WHERE is_demo=0 AND channel IN ('art','photography')
+            """)]
+            sources = [dict(row) for row in db.execute("SELECT * FROM sources")]
         catalogue, details = read_catalog(), read_details()
-        items = public_items(catalogue, events, images, details=details)
+        items = public_items(catalogue, events, images, details=details, news=news, sources=sources)
         fill_detail_images(items, details)
         return catalogue, details, items
 

@@ -3,10 +3,11 @@ import unittest
 from datetime import datetime, timezone
 
 from backend.exhibition_assets import compact_list, detail_view, public_items, venue_reference
-from backend.exhibition_priority import add_recommendations
-from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro
+from backend.exhibition_priority import add_recommendations, collection, related_event
+from backend.exhibition_signals import ARTISTS, VENUES, ArtistIndex, ReportIndex, VenueRegister, load_entries
+from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro, read_details
 from backend.exhibition_sources import date_range, museum_scan, observation, parse_official, tab_scan
-from backend.exhibitions import config, merge_observations
+from backend.exhibitions import config, merge_observations, read_catalog
 
 
 class ExhibitionSourcesTests(unittest.TestCase):
@@ -269,18 +270,353 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(row['recommendation']['importance_score'], 0)
 
     def test_verified_programme_applies_to_its_reviewed_dates(self):
-        row = {'id': 'survey', 'title_original': '展覧会', 'venue': '森美術館', 'start_date': '2026-11-01', 'end_date': '2026-11-30'}
-        policy = {'verified_programmes': [{'ids': ['survey'], 'url': 'https://museum.example/programme',
-                  'start_date': row['start_date'], 'end_date': row['end_date'],
-                  'facts': [{'points': 24, 'reason': '本届节目资料。'}], 'artist_points': 14,
-                  'reason': '主办方确认馆藏联展。'}], 'related_events': []}
+        row = {'id': 'survey', 'title_original': '展覧会', 'start_date': '2026-11-01', 'end_date': '2026-11-30'}
+        review = {'ids': ['survey'], 'start_date': row['start_date'], 'end_date': row['end_date'],
+                  'facts': [{'points': 24, 'reason': '本届节目资料。', 'quote': '本展の作品',
+                             'url': 'https://museum.example/programme'}]}
+        policy = {'programme_facts': [review], 'overrides': [{'ids':['survey'], 'delta':10, 'reason':'变更已核对'}]}
         add_recommendations({'survey': row}, policy)
-        self.assertEqual(row['recommendation']['tier'], 3)
-        self.assertEqual(row['recommendation']['importance_score'], 63)
+        self.assertEqual(row['recommendation']['importance_score'], 34)
         self.assertTrue(row['recommendation']['dates_verified'])
         row['end_date'] = '2027-01-20'
         add_recommendations({'survey': row}, policy)
-        self.assertEqual(row['recommendation']['tier'], 1)
+        self.assertEqual(row['recommendation']['importance_score'], 10)
+        self.assertFalse(row['recommendation']['dates_verified'])
+        with self.assertRaisesRegex(ValueError,'invalid_exhibition_score_override'):
+            add_recommendations({'survey':row},{'overrides':[{'ids':['survey'],'delta':21,'reason':'超出限制'}]})
+
+    def test_reports_require_title_and_venue_or_evidence_and_count_independent_publishers(self):
+        row = {'id':'show','title_original':'企画展 光をつなぐこと','venue':'東京試験美術館',
+               'start_date':'2026-11-01','end_date':'2026-12-31'}
+        def news(url, source, **changes):
+            return {'canonical_url':url,'source_id':source,'channel':'art','language':'ja','published_at':'2026-11-12',
+                    'title_original':'光をつなぐこと 東京試験美術館 開幕', **changes}
+        sources = [{'id':'foreign','publisher_country':'US'},{'id':'official','source_type':'official'}]
+        reports = [news('https://artexhibition.jp/topics/news/editorial','artexhibition'),
+                   news('https://artexhibition.jp/topics/news/another','artexhibition'),
+                   news('https://www.tokyoartbeat.com/articles/review','tokyo-art-beat'),
+                   news('https://example.com/editorial','independent'),
+                   news('https://international.example/editorial','foreign')]
+        ignored = [
+            news('https://artexhibition.jp/exhibitions/listing','artexhibition'),
+            news('https://www.tokyoartbeat.com/events/-/in-catalogue','tokyo-art-beat'),
+            news('https://www.museum.or.jp/event/95','museum'), news('https://museum.example/press','official'),
+            news('https://copy.example/entry','copy',article_author='PR TIMES'),
+            {**news('https://wrong.example/entry','wrong'),'title_original':'光をつなぐこと 京都試験美術館 開幕'},
+        ]
+        for n, expected in enumerate((0,5,5,9,12,15)):
+            result, matching = ReportIndex(ignored + reports[:n],sources).match([row],None,[])
+            self.assertEqual(result,expected)
+            self.assertEqual(len({entry['editor'] for entry in matching}),min(4,max(0,n-1 if n>=2 else n)))
+        direct = [{**news('https://direct.example/article?id=12','direct'),'title_original':'展覧会の記事'}]
+        index=ReportIndex(direct)
+        self.assertEqual(index.match([row],None,[{'url':'https://direct.example/article?id=12&utm_source=rss'}])[0],5)
+        self.assertEqual(index.match([row],None,[{'url':'https://direct.example/article?id=34'}])[0],0)
+        add_recommendations({'show':row}, {}, news=reports[:3])
+        self.assertEqual(row['recommendation']['reports'],[reports[0]['canonical_url'],reports[2]['canonical_url']])
+
+    def test_wikidata_thresholds_group_cap_and_unknown(self):
+        names = ['芳川敦史','川谷江里','大友春成','鈴村春美','内海葉奈']
+        artists = [{'qid':f'Q{i+1}','name':name,'sitelinks':n} for i,(name,n) in enumerate(zip(names,[39,15,5,40,0]))]
+        index = ArtistIndex(artists)
+        for name,n in zip(names,[14,14,8,20,3]):
+            self.assertEqual(index.score([{'title_original':name+'展'}],[])[0],n)
+        points, people, status = index.score([{'title_original':'三人展 ' + '・'.join(names[:4])}],[])
+        self.assertEqual(points,11.2)
+        self.assertEqual([person['name'] for person in people],names[:3])
+        self.assertEqual(status,'matched')
+        self.assertEqual(index.score([{'title_original':'未記載の展'}],[]),(0,[],'unknown'))
+        self.assertEqual(index.score([{'title_original':'テーマ展'}],['出品作家：鈴村春美'])[0],20)
+        self.assertEqual(index.score([{'title_original':'芳川敦史展'}],['芳川は鈴村春美賞を受賞しました。'])[0],14)
+        self.assertEqual(index.score([{'title_original':'原画展'}],['本展は芳川敦史の作品を展示します。'])[0],14)
+
+    def test_compilations_only_count_named_headline_and_exclude_promotions_even_by_evidence(self):
+        exhibit = {'title_original':'ニコライ・アストルップ 創造する庭','title_zh':'阿斯特鲁普 创作的庭院',
+                   'title_en':'Nikolai Astrup The Garden of Growth', 'venue':'東京ステーションギャラリー'}
+        venue = {'name':exhibit['venue'],'aliases':['Tokyo Station Gallery']}
+        name = exhibit['title_original']
+        exclusions = (
+            ('https://artexhibition.jp/topics/news/1', f'{name} 招待券プレゼント'),
+            ('https://www.tokyoartbeat.com/articles/tickets', f'【有料会員限定】{name}のチケットを５組'),
+            ('https://www.art-it.asia/top/1/', f'{name} チケットプレゼント'),
+            ('https://www.art-it.asia/top/2/', f'{name} @ 東京ステーションギャラリー'),
+            ('https://artexhibition.jp/exhibitions/3', name),
+            ('https://www.tokyoartbeat.com/events/-/garden', name),
+            ('https://www.museum.or.jp/event/4', name),
+            ('https://www.art-it.asia/top/admin_ed_pics/5/', name),
+        )
+        def article(url, title, **metadata):
+            return {'canonical_url':url,'title_original':title,'language':'ja',
+                    'excerpt_original':name + ' 東京ステーションギャラリー',**metadata}
+        articles = [article(url,title) for url,title in exclusions]
+        roundup = article('https://artexhibition.jp/topics/news/roundup', '【2026年11月】注目の美術展20')
+        self.assertEqual(ReportIndex(articles + [roundup]).match([exhibit],venue,
+            [{'url':x['canonical_url']} for x in articles + [roundup]])[0], 0)
+        named = article('https://artexhibition.jp/topics/news/27',
+                        f'27、28日に開幕した美術展「{name}」（東京ステーションギャラリー）')
+        zh = article('https://report.example/story', '開幕ニュース', editorial_title_zh=exhibit['title_zh'])
+        en = {**article('https://reviews.example/review',exhibit['title_en']),
+              'excerpt_original':'Opening this autumn at the Tokyo Station Gallery','language':'en'}
+        points, rows = ReportIndex([roundup, named, zh, en]).match([exhibit],venue,[])
+        self.assertEqual(points,15)
+        self.assertEqual({r['url'] for r in rows},{x['canonical_url'] for x in (named,zh,en)})
+
+    def test_artists_extract_full_names_before_cache_lookup_and_keep_absence_distinct(self):
+        people = [
+            {'qid':'Q3811956','name':'KEI','aliases':['Kei'],'sitelinks':41},
+            {'name':'kei kanda','lookup_status':'no_wikidata'},
+            {'qid':'Q4','name':'藤原千也','sitelinks':44},
+            {'qid':'Q5','name':'野地美樹子','sitelinks':15},
+        ]
+        index = ArtistIndex(people)
+        for title in ('生誕100年 藤原千也','没後20年 藤原千也展','歿後5年 藤原千也 回顧展',
+                      '藤原千也 展','藤原千也「新作」','藤原千也：静かな朝','FOREVER 藤原千也氏を偲んで'):
+            with self.subTest(title=title):
+                self.assertEqual(index.score([{'title_original':title}],[]),(20,[people[2]],'matched'))
+        for title in ('藤原千也 と 野地美樹子','藤原千也×野地美樹子','藤原千也・野地美樹子'):
+            self.assertEqual(index.score([{'title_original':title}],[]),(20,[people[2]],'matched'))
+        self.assertEqual(index.score([{'title_original':'kei kanda「KALMANKALPEA」'}],[]),
+                         (3,[people[1]],'no_wikidata'))
+        self.assertEqual(index.score([{'title_original':'KEI：新しい作品'}],[]),(20,[people[0]],'matched'))
+        self.assertEqual(index.score([{'title_original':'田中理恵展'}],[])[2],'lookup_pending')
+        self.assertEqual(index.score([{'title_original':'テーマ展'}],[]),(0,[],'unknown'))
+        self.assertEqual(index.score([{'title_original':'テーマ展'}],
+                                     ['本展について。出品作家：藤原千也、野地美樹子'])[0],16)
+
+    def test_rotating_collections_and_recurring_activities_stay_regular(self):
+        cases = ('毎月３のつく日はミレーの日','冬の横山大観コレクション選','東山魁夷館コレクション2026 第Ⅲ期',
+                 'コレクションing','特集 渡来人が見た長野','特集展示 刀の装い','所蔵品展 風景',
+                 '館蔵品展 洋画','収蔵品展 風景','館内展示 Ⅲ期','常設展 秋の風景')
+        for title in cases:
+            with self.subTest(title=title):
+                self.assertTrue(collection({'title_original':title,'venue':'東京国立博物館'}))
+        for title,venue in (
+            ('ゴールドマン コレクション展','試験美術館'),
+            ('テート美術館 所蔵品展','試験美術館'),
+            ('山種コレクション 開館60周年記念特別展','山種美術館'),
+            ('企画展 館蔵品展の試み','試験美術館'),
+        ):
+            self.assertFalse(collection({'title_original':title,'venue':venue}))
+        for title in ('第3回 講演会「館蔵品について」','関連ワークショップ：紙を折る',
+                      'ZEN NIGHT TOKYO','特別夜間開館 近代美術'):
+            self.assertIsNotNone(related_event({},[{'title':title}]))
+
+    def test_registered_venue_merges_aliases_and_keeps_unconfirmed_strings_out(self):
+        register = VenueRegister(load_entries(VENUES,'venues'))
+        canonical = [
+            ('25','MIHO MUSEUM','ミホミュージアム','A'),
+            ('14','横須賀美術館','【9月5日再オープン】横須賀美術館','A'),
+            ('13','静嘉堂文庫美術館','静嘉堂＠丸の内','A'),
+            ('13','武蔵野美術大学美術館','武蔵野美術大学 美術館・図書館','B'),
+            ('13','東京藝術大学大学美術館','東京藝術大学 大学美術館・陳列館','S'),
+            ('13','美術愛住館','堺屋太一記念 東京藝術大学 美術愛住館','C'),
+            ('13','長谷川町子美術館','長谷川町子美術館・長谷川町子記念館','B'),
+            ('35','山口情報芸術センター','YCAM','B'),
+            ('24','三重県総合博物館','三重県総合博物館（MieMu）','B'),
+            ('19','中村キース・ヘリング美術館','Nakamura Keith Haring Collection','B'),
+            ('13','PARCO MUSEUM TOKYO','PARCO MUSEUM','C'),
+            ('13','東京シティビュー','六本木ヒルズ 東京シティビュー','D'),
+            ('41','佐賀県立博物館・美術館','佐賀県立博物館・佐賀県立美術館','B'),
+            ('40','北九州市立美術館','北九州市立美術館本館','B'),
+            ('14','そごう美術館','そごう美術館（横浜駅東口 そごう横浜店 6階）','B'),
+        ]
+        for pref,name,variant,tier in canonical:
+            with self.subTest(venue=name):
+                a = register.match({'venue':name,'prefecture':pref})
+                b = register.match({'venue':variant,'prefecture':pref})
+                self.assertEqual(a['id'],b['id'])
+                self.assertEqual(a['tier'],tier)
+        for pref,name,tier in (
+            ('13','皇居三の丸尚蔵館','S'), ('13','国立映画アーカイブ','S'), ('20','北斎館','A'),
+            ('13','東京ステーションギャラリー','A'), ('13','三菱一号館美術館','A'),
+            ('14','神奈川県立近代美術館 葉山','A'), ('28','横尾忠則現代美術館','A'),
+            ('13','SOMPO美術館','A'), ('12','DIC川村記念美術館','A'),
+        ):
+            match = register.match({'venue':name,'prefecture':pref})
+            self.assertEqual((match['tier'],match['kind']),(tier,'museum'))
+        for pref,name in (('13','東京都'),('27','大阪府'),('14','神奈川県'),('13','未確認の一時会場')):
+            self.assertIsNone(register.match({'venue':name,'prefecture':pref}))
+
+    def test_non_person_titles_cannot_earn_a_no_wikidata_score(self):
+        false_names = (
+            'デュエット','共時的星叢','異国へのあこがれ','禅とジブリ','唐物誕生','酒にのまれ',
+            'マリメッコ','トーベ','ムーミン','洋家具','浮世絵','版元たち','職人たち','師たち','そして国芳',
+            '根っこ','書のこれから','神々のすがた','観潮楼歌会','堺緞通','茶碗百点','ビナダム',
+            'Information','BEYOND EARTH','ロビー','アーツ・アンド・クラフツ','画家とモデル',
+            'ジャム・セッション','揺らぐかたち','ジャポニスム','足利樺崎寺','BONBO STARS','盛岡藩領物産','金曜ロードショー','宇宙人神合懇','日本民藝館','HAMADARAKA','バルビゾン派','Barbizon','nezu','inoli','たのしいの世界','夏の展覧','港の誕生','鳥のコレクション',
+        )
+        index = ArtistIndex([{'name':name,'lookup_status':'no_wikidata'} for name in false_names] +
+                            [{'name':'棟方志功','qid':'Q693484','sitelinks':14}])
+        for name in false_names:
+            with self.subTest(name=name):
+                self.assertEqual(index.score([{'title_original':name+'「展示」'}],[])[0],0)
+        self.assertEqual(index.score([{'title_original':'である棟方志功「新作」'}],[])[1][0]['name'],'棟方志功')
+        self.assertEqual(index.score([{'title_original':'トーベとムーミン展'}],[])[0],0)
+        self.assertEqual(index.score([{'title_original':'デュエット と 棟方志功'}],[])[1][0]['name'],'棟方志功')
+
+    def test_exact_artist_identity_can_use_normalized_kanji_and_spaces(self):
+        artists = [{'name':'高麦鴎崎','qid':'Q17','sitelinks':14},
+                   {'name':'金子鴎亭','qid':'Q18','sitelinks':15}]
+        index = ArtistIndex(artists)
+        self.assertEqual(index.score([{'title_original':'髙麥 鷗﨑展'}],[])[1][0]['qid'],'Q17')
+        self.assertEqual(index.score([{'title_original':'金子鷗亭 と 書のこれから'}],[])[1][0]['qid'],'Q18')
+
+    def test_recover_named_artists_from_catalogue_headings_and_credits(self):
+        expected = {
+            'e5e84f9d91fa44b37c04':'竹久夢二','221e82cc71cd7495c423':'円山応挙',
+            '4a5666dd369954fe83b9':'駒井哲郎','5e5f91b28f4126de7ca5':'中西夏之',
+            'ef3c2f4f07db5ef837fb':'横尾忠則','39cd9919f99c54fda709':'岸田劉生',
+            'a943de76552e66feb1f0':'溝口健二','f09ddb99a71751cb63a7':'ユアサエボシ',
+            '8193c0e363aab16d8863':'ヨシタケシンスケ','fb82705bb6689062753d':'きくちちき',
+            '363ec9d24960618b904e':'金子鷗亭','129bbfa3ca797294964c':'水野勝規',
+        }
+        catalogue = read_catalog()
+        rows = public_items({**catalogue,'items':[row for row in catalogue['items']
+                            if row['id'].removeprefix('jp-ex-') in expected]},details=read_details())
+        for id, name in expected.items():
+            with self.subTest(name=name):
+                rec = rows['jp-ex-'+id]['recommendation']
+                self.assertIn(name,rec['artists'])
+                self.assertGreater(rec['importance_assessment'][2]['points'],0)
+
+    def test_catalogue_venues_receive_tiers_and_known_aliases_share_a_place(self):
+        entries = [{'id':'checked','name':'確認美術館','aliases':[],'prefecture':'13','kind':'museum','tier':'A'}]
+        catalogue = [
+            {'venue':name,'country':'JP','prefecture':'13'}
+            for name in ('東京','東京都','','未定','確認美術館','新ギャラリイ','試験博物館','Space Green')
+        ]
+        register = VenueRegister(entries,catalogue)
+        for row in catalogue[:4]:
+            self.assertIsNone(register.match(row))
+        self.assertEqual([register.match(row)['tier'] for row in catalogue[4:]],['A','C','B','D'])
+        register = VenueRegister(load_entries(VENUES,'venues'))
+        for pref, name, alias in (
+            ('20','八ヶ岳美術館','八ヶ岳美術館 原村歴史民俗資料館'),
+            ('25','滋賀県立陶芸の森','滋賀県立陶芸の森 陶芸館'),
+            ('23','名古屋刀剣博物館','名古屋刀剣博物館「名古屋刀剣ワールド」'),
+            ('19','中村キース・ヘリング美術館','中村キース・へリング美術館'),
+            ('13','タカ・イシイギャラリー京橋','タカ・イシイギャラリー'),
+            ('13','トーキョーアーツアンドスペース本郷','トーキョーアーツアンドスペース本郷（TOKAS本郷）'),
+            ('13','UNPEL GALLERY','UNPEL GALLERY（アンペルギャラリー）'),
+        ):
+            with self.subTest(venue=name):
+                self.assertEqual(register.match({'prefecture':pref,'venue':name})['id'],
+                                 register.match({'prefecture':pref,'venue':alias})['id'])
+
+    def test_collections_and_containment_on_the_production_catalogue(self):
+        duplicate_sets = (
+            ('221e82cc71cd7495c423','3c9fd9b1091bfba934e7','f67e77d65dd1fc2dffe0'),
+            ('0d809c96ad4002eb5d15','7973bf72b7e0c68879f6'),
+            ('6d9c0d54365488a5cd83','8b546f9d7ef989d3b012'),
+        )
+        ordinary = ('7ea55aee10ac766567a8','4b8e9727d4661069321b')
+        keys = {key for case in duplicate_sets for key in case} | set(ordinary)
+        catalogue = read_catalog()
+        rows = public_items({**catalogue,'items':[row for row in catalogue['items']
+                            if row['id'].removeprefix('jp-ex-') in keys]},details=read_details())
+        for case in duplicate_sets:
+            self.assertEqual(len({rows['jp-ex-'+id]['duplicate_group'] for id in case}),1)
+        for id in ordinary:
+            rec = rows['jp-ex-'+id]['recommendation']
+            self.assertEqual(rec['group'],'regular')
+            self.assertEqual(rec['importance_assessment'][1]['points'],0)
+
+    def test_provisional_is_half_the_confirmed_same_tier_median_and_collections_score_zero(self):
+        venue = {'id':'tokyo','name':'東京試験美術館','aliases':['東京試験館'],'prefecture':'13','kind':'museum','tier':'S'}
+        dates = {'start_date':'2026-11-01','end_date':'2026-12-31'}
+        rows = {key:{'id':key,'venue':'東京試験館','prefecture':'13','title_original':title,**dates}
+                for key,title in [('one','光の回顧展'),('two','星の回顧展'),('new','鈴村春美展'),
+                                  ('collection','MOMATコレクション'),('display','[2026秋期] コレクションルーム 特集'),
+                                  ('night','ZEN NIGHT TOKYO'),('workshop','ワークショップ「造形」'),
+                                  ('talk','ギャラリートーク：展示のお話')]}
+        policy = {'programme_facts': [
+            {'ids':[key],**dates,'facts':[{'points':p,'quote':'本展の作品','reason':'館方の資料','url':'https://official.example/'}]}
+            for key,p in [('one',12),('two',24),('collection',30)]
+        ]}
+        press = [{'source_id':str(n),'title_original':'鈴村春美展 東京試験館','canonical_url':f'https://{n}.example/review',
+                  'language':'ja','channel':'art','published_at':'2026-11-10'} for n in range(3)]
+        add_recommendations(rows,policy,venues=[venue],artists=[{'qid':'Q4','name':'鈴村春美','sitelinks':40}],news=press)
+        self.assertEqual([i['points'] for i in rows['new']['recommendation']['importance_assessment']], [25,9,20,12])
+        self.assertTrue(rows['new']['recommendation']['provisional'])
+        self.assertEqual(rows['new']['recommendation']['importance_score'],66)
+        for key in ('collection','display'):
+            self.assertEqual(rows[key]['recommendation']['group'],'regular')
+            self.assertEqual(rows[key]['recommendation']['importance_assessment'][1]['points'],0)
+        for key in ('night','workshop','talk'):
+            self.assertIsNone(rows[key]['recommendation'])
+            self.assertTrue(rows[key]['related_event'])
+
+    def test_venue_alias_matches_the_correct_prefecture_and_missing_venue_is_unknown(self):
+        rows=[{'id':id,'name':'同名美術館','aliases':['Example Museum'],'prefecture':pref,'tier':tier}
+              for id,pref,tier in [('north','01','A'),('east','13','S')]]
+        register=VenueRegister(rows)
+        self.assertEqual(register.match({'venue':'Example Museum','prefecture':'13'})['tier'],'S')
+        self.assertEqual(register.match({'venue':'Example Museum','prefecture':'01'})['id'],'north')
+        self.assertIsNone(register.match({'venue':'Example Museum'}))
+        self.assertIsNone(register.match({'venue':'Example Museum','prefecture':'26'}))
+        self.assertIsNone(register.match({'venue':'Example Museum','country':'US','prefecture':'13'}))
+
+    def test_same_venue_dates_and_contained_titles_merge_but_other_dates_do_not(self):
+        dates={'start_date':'2026-11-11','end_date':'2026-12-11','venue_id':'same'}
+        items={
+            'kyushu-long': {'id':'kyushu-long',**dates,'title_original':'特集展示 きゅーはくの琉球コレクション'},
+            'kyushu-short': {'id':'kyushu-short',**dates,'title_original':'「きゅーはくの琉球コレクション」'},
+            'tokyo-long': {'id':'tokyo-long',**dates,'title_original':'東京都美術館開館100周年記念 あなたが世界を読むために'},
+            'tokyo-short': {'id':'tokyo-short',**dates,'title_original':'あなたが世界を読むために'},
+            'unrelated': {'id':'unrelated',**dates,'title_original':'あなたが世界を読むために','venue_id':'other'},
+            'next-edition': {'id':'next-edition',**dates,'title_original':'あなたが世界を読むために','end_date':'2026-12-12'},
+        }
+        add_recommendations(items)
+        self.assertEqual(len({row.get('duplicate_group',key) for key,row in items.items()}),4)
+        self.assertEqual(items['kyushu-long']['duplicate_group'],items['kyushu-short']['duplicate_group'])
+        self.assertEqual(items['tokyo-long']['duplicate_group'],items['tokyo-short']['duplicate_group'])
+        self.assertNotIn('duplicate_group',items['next-edition'])
+
+    def test_catalogue_title_variants_merge_to_one_ranking_row(self):
+        # The catalogue must retain its original ids and links after scoring.
+        cases = (
+            ('91352820b58559de6a9b','9416a2ea2d55d34e0e68'),  # 井田照一 / 井田昭一
+            ('d74c49b5b8046fa141de','dd62f972d056a9bd3d01'),  # 躍動する明代の書
+            ('0b5fdaddefafe8c0ef80','9ac2cf424c2df568f49c'),  # 石原豪人
+            ('67cacff20093a1766cd9','90a5791bac29b13bf852'),  # 山内光枝
+            ('01a1d152cd82ff6f30bc','b2bf43dd8ce19d954844'),  # 遅延幾何学 II / 2
+            ('2658067097fd7c73037c','29da78d3d4c11a3db975'),  # パリ展 1976ｰ77
+            ('89897d562564d86d2fd2','a00e96229ad8de65364c','fabffa951f3ff7ec56ea'),  # 鴨居 玲
+            ('572d8d9c2a5f5d1e6f8f','efceb452842ceeb6a2bc'),  # 虎徹と助広
+            ('4a974c08f19001f21710','4f28345f761df512d010'),  # 小杉放菴
+            ('6172352dddd08e54c07c','c7a523b9652d757319b8'),  # 干支巡礼
+            ('e298e50736582006bf44','f019c4c1da2744ff3dd4'),  # 占いと呪い
+            ('dc164c71e6c609c9da84','efd34ee0076ec47a90ad'),  # 笠井誠一
+            ('72207a54218a8b66c5ea','7e8c59ff0c8431f98dea'),  # 松延総司
+            ('85035a258e8a543021e6','be63d10b5a1d3a109871'),  # 岸田劉生
+            ('31ec4b287046d7b5908c','d584754891adec5a8fdb'),  # 光と香り
+            ('49c462659d2145bf50d9','fd6e3810e5c2f03eaa63'),  # 松本文仁
+            ('17be92a9236c79c51ad3','27e4146d072045775d85'),  # 沙流川に生きる
+            ('0d458bb809407333b232','9d5188306fbcefb3259a','e0d7fd59169f228f1156'),  # KIRIKANE
+            ('1bb28319dbea60747863','d92a324490831e6cf996'),  # 山種コレクション I / 1
+        )
+        catalogue = read_catalog()
+        ids = {'jp-ex-' + key for case in cases for key in case}
+        rows = public_items({**catalogue, 'items':[r for r in catalogue['items'] if r['id'] in ids]})
+        self.assertEqual(set(rows),ids)
+        representatives = set()
+        for case in cases:
+            group = [rows['jp-ex-' + key] for key in case]
+            with self.subTest(title=group[0]['title_original']):
+                keys = {row.get('duplicate_group',row['id']) for row in group}
+                self.assertEqual(len(keys),1)
+                representatives.update(keys)
+                self.assertTrue(all(row['evidence'] for row in group))
+        self.assertEqual(len(representatives),len(cases))
+
+    def test_companion_title_and_numbered_editions_remain_separate(self):
+        dates = {'start_date':'2026-11-11','end_date':'2026-12-11','venue_id':'test'}
+        titles = ('「はじめての風景」展 / 同時開催：「別の庭の風景」', '「別の庭の風景」',
+                  '二十世紀近代美術シリーズ 1', '二十世紀近代美術シリーズ 2',
+                  '清永安雄 「記憶のかけら」', '長嶋五郎 「記憶のかけら」')
+        rows = {str(i):{'id':str(i),'title_original':title,**dates} for i,title in enumerate(titles)}
+        add_recommendations(rows)
+        self.assertEqual(len({r.get('duplicate_group',r['id']) for r in rows.values()}),len(titles))
 
     def test_confirmed_anniversary_title_adds_no_importance_points(self):
         title = '美術館開館100周年記念 夢の風景'
@@ -301,29 +637,10 @@ class ExhibitionInventoryTests(unittest.TestCase):
                  'paragraphs': ['集大成となる本展は、東京の美術館で開催する初の大規模展です。']}
         public = public_items({'items': [row]}, details={'entries': {row['id']: intro}})
         recommendation = public[row['id']]['recommendation']
-        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (1, 10))
-        self.assertEqual([item['points'] for item in recommendation['importance_assessment']], [0, 10, 0, 0])
+        self.assertEqual((recommendation['tier'], recommendation['importance_score']), (1, 8))
+        self.assertEqual([item['points'] for item in recommendation['importance_assessment']], [0, 8, 0, 0])
         self.assertEqual(recommendation['url'], url)
         self.assertFalse(recommendation['provisional'])
-
-    def test_reviewed_programmes_have_distinct_evidence_scores(self):
-        cases = (
-            ('jp-ex-6fb14779127a1c8985ec', '東京都美術館', '2026-11-14', '2027-03-28', 82, [25,28,20,9]),
-            ('jp-ex-707ccdca2caba931bea5', '東京都現代美術館', '2026-09-05', '2026-12-13', 70, [25,28,8,9]),
-            ('jp-ex-14b71b314712c63fcbb5', '国立新美術館', '2026-10-28', '2027-02-08', 62, [25,23,14,0]),
-        )
-        items = {id: {'id': id, 'venue': venue, 'start_date': start, 'end_date': end} for id, venue, start, end, _, _ in cases}
-        for supports in (0, 4):
-            for n, row in enumerate(items.values()):
-                row['evidence'] = [{'url': f'https://source{j}.example/exhibition'}
-                                   for j in range(supports * n)]
-            add_recommendations(items)
-            for id, _, _, _, expected, points in cases:
-                recommendation = items[id]['recommendation']
-                self.assertEqual((recommendation['tier'], recommendation['importance_score']), (3, expected))
-                assessment = recommendation['importance_assessment']
-                self.assertEqual([item['points'] for item in assessment], points)
-                self.assertTrue(recommendation['programme_facts'])
 
     def test_intro_promotion_requires_current_first_party_programme_evidence(self):
         url = 'https://museum.example/exhibitions/subject'
@@ -332,14 +649,14 @@ class ExhibitionInventoryTests(unittest.TestCase):
         major = {'url': url, 'source': source['source'], 'status': 'introduction',
                  'paragraphs': ['本展は、待望の大回顧展です。']}
         cases = {
-            'current retrospective': (source, major, 8),
-            'large show after a long gap': (source, {**major, 'paragraphs': ['本展は、日本では24年ぶりの大規模個展となり、作品を紹介します。']}, 10),
+            'current retrospective': (source, major, 6),
+            'large show after a long gap': (source, {**major, 'paragraphs': ['本展は、日本では24年ぶりの大規模個展となり、作品を紹介します。']}, 8),
             'previous show': (source, {**major, 'paragraphs': ['本展は、2018年の大回顧展で出版された資料を展示します。']}, 0),
             'first at this venue': (source, {**major, 'paragraphs': ['本展は、当ギャラリーで初の個展です。']}, 0),
             'association with a festival': (source, {**major, 'paragraphs': ['恵比寿映像祭は、国内最大規模の国際フェスティヴァルです。']}, 0),
             'shared page': ({**source, 'shared_index_url': True}, major, 0),
             'changed source': (source, {**major, 'url': url + '/other'}, 0),
-            'third-party report': ({**source, 'official': False}, {**major, 'official_url': url}, 0),
+            'third-party report': ({**source, 'official': False}, {**major, 'official_url': url}, 6),
             'excerpt': (source, {**major, 'status': 'excerpt'}, 0),
         }
         for label, (evidence, intro, programme_points) in cases.items():

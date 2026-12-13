@@ -172,9 +172,11 @@
       if (!r || typeof r.id !== 'string' || !validId.test(r.id) || result.has(r.id) ||
           !(r.status === null || own(statuses,r.status)) || typeof r.favorite !== 'boolean' ||
           !(r.rating === null || Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5) ||
-          typeof r.note !== 'string' || r.note.length > 4000 || typeof r.title !== 'string' || r.title.length > 600)
+          typeof r.note !== 'string' || r.note.length > 4000 || typeof r.title !== 'string' || r.title.length > 600 ||
+          !(r.visited_on === undefined || r.visited_on === null || /^\d{4}-\d{2}-\d{2}$/.test(r.visited_on)))
         throw new Error('观展记录中有无效的标签、评分或笔记');
-      result.set(r.id,{ id:r.id, status:r.status, favorite:r.favorite, rating:r.rating, note:r.note, title:r.title });
+      result.set(r.id,{ id:r.id, status:r.status, favorite:r.favorite, rating:r.rating, note:r.note, title:r.title,
+        ...(r.visited_on ? {visited_on:r.visited_on} : {}) });
     }
     return result;
   }
@@ -198,7 +200,7 @@
     let galleryLimit = 8;
     const filter = { scope:'JP', prefecture:'all', medium:'all', stage:'top', personal:'all', sort:'recommended', query:'', page:1 };
     const scopes = [['JP','日本'],['world','日本以外'],['all','全球']];
-    const sections = [['top','正在展出'],['upcoming','即将开展'],['all','全部展览'],['active','正在展出（全部）'],['closing','7 天内闭展'],['important','重点展'],['ended','已闭展'],['unknown','展期待定']];
+    const sections = [['top','推荐'],['upcoming','即将开展'],['all','全部展览'],['active','正在展出（全部）'],['closing','7 天内闭展'],['important','重点展'],['ended','已闭展'],['unknown','展期待定']];
     const personal = [['all','全部展览'],['records','我的观展记录'],...Object.entries(statuses),['favorite','收藏'],['venues','收藏场馆的展览']];
     let catalog = !server && boot.japan_exhibitions || null, pending = false, failed = false, records = new Map(), current = new Map(), areas = new Map();
     let venues = new Map();
@@ -216,7 +218,7 @@
     } catch { toast('浏览器的观展记录暂时无法读取'); }
     const log = () => ({ format:logFormat, records:[...records.values()], venues:[...venues.values()] });
     function persist(message) {
-      try { localStorage.setItem(logFormat,JSON.stringify(log())); toast(message); }
+      try { localStorage.setItem(logFormat,JSON.stringify(log())); if (message) toast(message); }
       catch { toast('浏览器未能保存观展记录，可先导出备份'); }
     }
     function load() {
@@ -242,30 +244,80 @@
     const option = (value,name,selected) => `<option value="${e(value)}" ${selected === value ? 'selected' : ''}>${e(name)}</option>`;
     const select = (field,pairs,label,selected = filter[field]) => `<label class="exhibition-select">${label}<select data-ex-filter="${field}">${pairs.map(([v,n])=>option(v,n,selected)).join('')}</select></label>`;
     const venueButton = (id, name) => id ? `<button class="text-link exhibition-action" data-ex-venue="${e(id)}" aria-label="${e((venues.has(id) ? '取消收藏场馆 ' : '收藏场馆 ') + name)}" aria-pressed="${venues.has(id)}">${venues.has(id) ? '★ 已收藏场馆' : '☆ 收藏场馆'}</button>` : '';
-    function card(row, showImportance, stage, eagerImage) {
+    const stars = (id, rating, large = false) => `<span class="exhibition-stars${large ? ' large' : ''}" role="group" aria-label="我的评分">${[1,2,3,4,5].map(n=>`<button type="button" data-ex-rate="${e(id)}" data-value="${n}" class="${(rating || 0) >= n ? 'on' : ''}" aria-label="${n} 分" aria-pressed="${rating === n}">★</button>`).join('')}</span>`;
+    function actions(row, compact = false) {
+      const id = e(row.id), status = row.log?.status;
+      const tag = (key,label) => `<button class="text-link exhibition-action" data-ex-status="${id}" data-value="${key}" aria-pressed="${status === key}">${label}</button>`;
+      return `<div class="card-footer exhibition-actions">${tag('want','想去')}${compact ? '' : tag('visited','去过')}
+        ${!compact && status === 'visited' ? stars(row.id,row.log?.rating) : ''}${tag('uninterested','不感兴趣')}
+        ${compact ? '' : `<button class="text-link exhibition-action exhibition-fav" data-ex-favorite="${id}" aria-pressed="${Boolean(row.log?.favorite)}">${row.log?.favorite ? '★' : '☆'} 收藏</button>`}</div>`;
+    }
+    function kicker(row, showImportance, stage) {
       const phaseShown = stage === row.phase || (stage === 'top' && row.phase === 'active');
       const closing = row.phase === 'active' && row.close !== null;
-      const due = row.related_event || (closing ? (row.date_conflict ? '或' : '') + (row.close === 0 ? '今日闭展' : `${row.close} 天后闭展`)
-        : phaseShown ? '' : phases[row.phase]);
+      const due = row.related_event || (closing ? (row.date_conflict ? '或' : '') + (row.close === 0 ? '今天闭展' : `${row.close} 天后闭展`)
+        : row.phase === 'upcoming' && row.start !== null ? `${row.start} 天后开幕` : phaseShown ? '' : phases[row.phase]);
+      const notes = [row.followedNew && '收藏场馆新展', row.artistFollowed && '关注的艺术家', row.date_conflict && '日期有出入', row.status === 'tentative' && '暂定'].filter(Boolean);
+      const provisional = row.recommendation?.provisional;
+      const label = recommendationLabels[row.group] || importanceLabels[row.importance];
+      if (!due && !showImportance && !notes.length) return '';
+      return `<div class="meta exhibition-kicker">${due ? `<span class="${closing ? 'exhibition-urgent' : ''}">${e(due)}</span>` : ''}
+        ${showImportance ? `<span class="exhibition-importance">${e(label)}</span><span class="exhibition-score${provisional ? ' estimated' : ''}" title="${provisional ? '馆方介绍尚未核对，按同级场馆暂估' : '重要性分'}">${e(row.importanceScore)}${provisional ? ' 暂估' : ''}</span>` : ''}
+        ${notes.map(note=>`<span>${e(note)}</span>`).join('')}</div>`;
+    }
+    function card(row, showImportance, stage, eagerImage, lead = false) {
       const picture = C.safeImageUrl(row.image_url);
       const hidden = row.log?.status === 'uninterested';
       const name = e(title(row)), destination = e(detailHref(row)), id = e(row.id);
-      const notes = [row.followedNew && '收藏场馆新展', row.date_conflict && '日期有出入', row.status === 'tentative' && '暂定',
-        row.log?.status === 'visited' && '去过', row.log?.rating && `我的评分 ${row.log.rating}/5`].filter(Boolean);
-      const importanceReason = row.recommendation?.reason || '';
-      return `<article class="content-card exhibition-card" data-ex-id="${id}" data-importance="${row.importance}">
+      const reason = (lead || row.group === 'major') && row.recommendation?.reason;
+      const heading = lead ? 'h2' : 'h3';
+      return `<article class="content-card exhibition-card${lead ? ' exhibition-lead' : ''}${hidden ? ' is-hidden' : ''}" data-ex-id="${id}" data-importance="${row.importance}">
         ${picture ? `<figure class="exhibition-art"><a class="card-image-link exhibition-card-image" href="${destination}" data-ex-detail="${id}" tabindex="-1" aria-label="查看展览 ${name}"><img src="${e(picture)}" alt="" loading="${eagerImage ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer" data-ex-image></a></figure>` : ''}
-        <div class="exhibition-card-body">${due || showImportance || notes.length ? `<div class="meta exhibition-kicker">
-        ${due ? `<span class="${closing ? 'exhibition-urgent' : ''}">${e(due)}</span>` : ''}
-        ${showImportance ? `<span class="exhibition-importance" title="${e(importanceReason)}">${importanceLabels[row.importance]}</span><span class="exhibition-score${row.recommendation?.provisional ? ' estimated' : ''}">${e(row.importanceScore)}${row.recommendation?.provisional ? ' 暂估' : ' 分'}</span>` : ''}
-        ${notes.map(note=>`<span>${e(note)}</span>`).join('')}</div>` : ''}
-        <h3><a class="card-title exhibition-title" href="${destination}" data-ex-detail="${id}">${name}</a></h3>
-        <p class="exhibition-place">${e(town(row))}</p><p class="exhibition-dates">${e(schedule(row))}</p>
-        <div class="card-footer exhibition-actions">
-          ${hidden ? '' : `<button class="text-link exhibition-action" data-ex-want="${id}" aria-pressed="${row.log?.status === 'want'}">${row.log?.status === 'want' ? '✓ 想去' : '想去'}</button>`}
-          <button class="text-link exhibition-action" data-ex-favorite="${id}" aria-pressed="${Boolean(row.log?.favorite)}">${row.log?.favorite ? '★ 已收藏' : '☆ 收藏'}</button>
-          <button class="text-link exhibition-action" data-ex-hide="${id}">${hidden ? '取消不感兴趣' : '不感兴趣'}</button>
-        </div></div></article>`;
+        <div class="exhibition-card-body">${kicker(row,showImportance,stage)}
+        <${heading}><a class="card-title exhibition-title" href="${destination}" data-ex-detail="${id}" lang="${row.title_zh ? 'zh-CN' : 'ja'}">${name}</a></${heading}>
+        <p class="exhibition-place">${e(place(row))}${row.venue ? ` · <span lang="ja">${e(row.venue)}</span>` : ''}</p><p class="exhibition-dates">${e(schedule(row))}</p>
+        ${reason ? `<p class="exhibition-reason">${e(reason)}</p>` : ''}
+        ${actions(row)}</div></article>`;
+    }
+
+    function mineView() {
+      const groups = [['want','想去'],['visited','去过'],['favorite','收藏'],['uninterested','不感兴趣']];
+      const all = [...records.values()].filter(record=>current.has(record.id));
+      return `<div class="exhibition-mine" data-ui="exhibition-mine">${groups.map(([key,label])=>{
+        const rows = all.filter(record=>key === 'favorite' ? record.favorite : record.status === key);
+        if (key === 'visited') rows.sort((a,b)=>String(b.visited_on || '').localeCompare(String(a.visited_on || '')));
+        return `<section class="exhibition-section"><div class="section-title exhibition-section-head"><h2>${label}</h2><span class="count-label">${rows.length} 场</span></div>
+          ${rows.length ? `<ul class="exhibition-mine-list">${rows.map(record=>{
+            const row = current.get(record.id);
+            return `<li data-ex-id="${e(record.id)}"><a class="card-title exhibition-title" href="${e(detailHref(row))}" lang="ja">${e(title(row))}</a>
+              <span class="exhibition-place">${e(town(row))}${row.start_date ? ' · ' + e(schedule(row)) : ''}</span>
+              ${key === 'visited' ? `<span class="exhibition-mine-visit">${record.visited_on ? e(C.dateLabel(record.visited_on)) + ' 去过' : '去过'}${record.rating ? ' · ' + '★'.repeat(record.rating) : ''}</span>${record.note ? `<p class="exhibition-mine-note">${e(record.note.slice(0,120))}${record.note.length > 120 ? '…' : ''}</p>` : ''}` : ''}
+              ${key === 'uninterested' ? `<button class="text-link exhibition-action" data-ex-status="${e(record.id)}" data-value="uninterested" aria-pressed="true">撤销不感兴趣</button>` : ''}</li>`;
+          }).join('')}</ul>` : `<p class="compact-note">${key === 'visited' ? '标为「去过」的展会出现在这里，可以打分、写笔记。' : '还没有。'}</p>`}</section>`;
+      }).join('')}</div>`;
+    }
+    let undo = null, undoTimer;
+    function offerUndo(message, restore) {
+      let bar = $('exhibition-undo');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'exhibition-undo'; bar.className = 'exhibition-undo'; bar.setAttribute('role','status');
+        document.body.append(bar);
+      }
+      undo = restore;
+      bar.innerHTML = `<span>${e(message)}</span><button type="button" data-ex-undo>撤销</button>`;
+      bar.hidden = false;
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(()=>{ bar.hidden = true; undo = null; },8000);
+    }
+    function setStatus(id, value) {
+      const previous = records.get(id)?.status || null;
+      const status = previous === value ? null : value;
+      const changes = {status};
+      if (status === 'visited' && !records.get(id)?.visited_on) changes.visited_on = C.localDate('Asia/Tokyo');
+      update(id,changes,false);
+      if (status === 'uninterested') offerUndo(`已隐藏「${title(current.get(id)).slice(0,18)}」`,()=>update(id,{status:previous},false));
+      else if (status === 'visited') toast('已标为去过，可以顺手打个分');
     }
 
     function coverage() {
@@ -317,40 +369,52 @@
       const savedDue = closing.filter(r=>r.log?.status === 'want').length;
       const followed = highlights && venues.size ? rank(C,all,records,{...options,scope:'all',prefecture:'all',medium:'all',stage:'all',personal:'venues',sort:'recommended'}).filter(row=>row.followedNew) : [];
       const showImportance = ['top','upcoming','important'].includes(stage);
-      const pages = Math.max(1,Math.ceil(list.length / size));
+      const majors = recommendations ? list.filter(row=>row.group === 'major') : [];
+      const paged = recommendations ? list.filter(row=>row.group !== 'major') : list;
+      const pages = Math.max(1,Math.ceil(paged.length / size));
       const page = Math.min(pages,Math.max(1,filter.page));
       if (!pending) filter.page = page;
       const showingFavorites = filter.personal === 'favorite';
-      const pageRows = list.slice(size*(page-1),size*page);
+      const mine = filter.personal === 'records' && !searching;
+      const pageRows = paged.slice(size*(page-1),size*page);
       const cardGroup = rows => `<div class="card-grid exhibition-list">${rows.map((row,index)=>card(row,showImportance,stage,index<4)).join('')}</div>`;
       const groups = [];
       for (const row of pageRows) {
         if (groups.at(-1)?.key === row.group) groups.at(-1).rows.push(row);
         else groups.push({key:row.group,rows:[row]});
       }
-      const cards = !pageRows.length ? (galleries.length ? '' : `<p class="exhibition-empty">${showingFavorites ? '没有符合条件的收藏展览。' : '当前筛选没有展览。'}</p>`)
-        : recommendations ? groups.map(group=>`<div class="exhibition-rank-group" data-ex-rank="${e(group.key)}"><div class="section-title exhibition-section-head"><h2>${recommendationLabels[group.key]}</h2></div>${cardGroup(group.rows)}</div>`).join('')
+      const hints = {major:'重要性 60 分以上', worth:'35–59 分，虚线框为暂估分', regular:'其余美术馆与博物馆的展览'};
+      const groupHead = (key, count) => `<div class="section-title exhibition-section-head"><h2>${recommendationLabels[key]}</h2><span class="count-label">${count} 场</span><span class="exhibition-hint">${hints[key] || ''}</span></div>`;
+      const counts = {};
+      for (const row of paged) counts[row.group] = (counts[row.group] || 0) + 1;
+      const [lead, ...otherMajors] = page === 1 ? majors : [];
+      const majorBlock = lead ? `<div class="exhibition-rank-group" data-ex-rank="major">${groupHead('major',majors.length)}
+        ${stage === 'top' ? card(lead,showImportance,stage,true,true) + (otherMajors.length ? cardGroup(otherMajors) : '') : cardGroup(majors)}</div>` : '';
+      const cards = mine ? mineView(list)
+        : !pageRows.length && !majorBlock ? (galleries.length ? '' : `<p class="exhibition-empty">${showingFavorites ? '没有符合条件的收藏展览。' : '当前筛选没有展览。可以放宽地区或类型。'}</p>`)
+        : recommendations ? majorBlock + groups.map(group=>`<div class="exhibition-rank-group" data-ex-rank="${e(group.key)}">${groupHead(group.key,counts[group.key])}${cardGroup(group.rows)}</div>`).join('')
         : cardGroup(pageRows);
       const stageTabs = sections.slice(0,3);
-      const showHeading = filter.personal !== 'all' || searching || !stageTabs.some(([key])=>key===stage);
+      const showHeading = !mine && (filter.personal !== 'all' || searching || !stageTabs.some(([key])=>key===stage));
       const sectionName = (filter.personal === 'all'
         ? stage === 'all' && searching ? '展览检索结果' : sections.find(([key])=>key===stage)?.[1]
         : showingFavorites ? '收藏的展览' : personal.find(([key])=>key===filter.personal)?.[1]) || '展览清单';
       const personalButton = (key, label) => `<button class="text-link exhibition-action" data-ex-personal="${key}"${key === 'records' ? ' data-ex-mine' : ''} aria-pressed="${filter.personal === key}">${label}</button>`;
       return `<div class="exhibition-page" data-ui="exhibition-desk"><div class="filters exhibition-controls">
-        ${filter.personal === 'all' ? `<div class="tabs exhibition-stage-tabs" role="group" aria-label="展期">${stageTabs.map(([key,label])=>`<button class="tab ${stage===key?'active':''}" data-ex-stage="${key}" aria-pressed="${stage===key}">${label}</button>`).join('')}</div>` : ''}
+        ${['all','records'].includes(filter.personal) ? `<div class="tabs exhibition-stage-tabs" role="group" aria-label="展览视图">${stageTabs.map(([key,label])=>`<button class="tab ${stage===key && !mine?'active':''}" data-ex-stage="${key}" aria-pressed="${stage===key && !mine}">${label}</button>`).join('')}<button class="tab ${mine?'active':''}" data-ex-personal="records" data-ex-mine aria-pressed="${mine}">我的</button></div>` : ''}
         ${closing.length ? `<button class="text-link exhibition-deadline-jump" data-ex-closing title="${closing.length} 场${savedDue ? '，想去 ' + savedDue + ' 场' : ''}">7 天内闭展</button>` : ''}
         <div class="scope-links exhibition-personal" role="group" aria-label="观展与筛选">
-          ${personalButton('records','观展记录')}${personalButton('favorite','收藏')}
+          ${personalButton('favorite','收藏')}
           <button type="button" class="text-link exhibition-filter-toggle" data-ex-toggle-filters aria-controls="exhibition-filter-panel" aria-expanded="${filtersOpen}">筛选<span aria-hidden="true"></span></button>
         </div>
         <div id="exhibition-filter-panel" class="filter-selects exhibition-selects exhibition-filter-panel"${filtersOpen ? '' : ' hidden'}>${select('scope',scopes,'地区')}
           ${filter.scope !== 'world' ? select('prefecture',[['all','全部地区'],...[...areas.values()].map(a=>[a.code,a.name]),['unknown','地点待确认']],'都道府县') : ''}
           ${select('medium',[['all','全部类型'],...Object.entries(types)],'类型')}${select('stage',sections,'展期',stage)}${select('personal',personal,'个人标签')}
           ${showImportance ? '' : select('sort',[['recommended','推荐顺序'],['schedule','按展期'],['closing','闭展在先'],['new','最近收录']],'排序')}</div></div>
+        ${filter.personal === 'all' ? `<div class="exhibition-type-chips" role="group" aria-label="类型">${Object.entries(types).filter(([key])=>key !== 'other').map(([key,label])=>`<button class="exhibition-chip" data-ex-type="${key}" aria-pressed="${filter.medium === key}">${e(label)}</button>`).join('')}</div>` : ''}
         ${pending ? '<p class="compact-note" role="status">正在读取日本展览目录…</p>' : failed ? '<p class="compact-note">日本目录暂未载入，以下显示现有活动。 <button class="text-link" data-ex-retry>重试</button></p>' : ''}
-        ${miss.length ? `<section class="exhibition-section exhibition-deadlines" data-ui="exhibition-dont-miss"><div class="section-title exhibition-section-head"><h2>别错过</h2></div>
-          <ul>${miss.map(row=>`<li><span>${row.remaining === 0 ? '今天闭展' : `${row.remaining} 天后闭展`}</span><a class="card-title exhibition-title" href="${e(detailHref(row))}">${e(title(row))}</a><span>${e(town(row))}</span></li>`).join('')}</ul></section>` : ''}
+        ${miss.length && page === 1 ? `<section class="exhibition-miss" data-ui="exhibition-dont-miss" aria-labelledby="exhibition-miss-title"><h2 id="exhibition-miss-title">别错过</h2>
+          <ol>${miss.map(row=>`<li><span class="exhibition-urgent">${row.remaining === 0 ? '今天闭展' : `${row.remaining} 天后闭展`}</span>${row.log?.status === 'want' ? '<span class="exhibition-score">想去</span>' : ''}<a class="card-title exhibition-title" href="${e(detailHref(row))}" lang="ja">${e(title(row))}</a><span class="exhibition-place" lang="ja">${e(row.venue || town(row))}</span></li>`).join('')}</ol></section>` : ''}
         ${followed.length ? `<section class="exhibition-section exhibition-deadlines" data-ui="venue-updates"><div class="section-title exhibition-section-head"><h2>收藏场馆新展</h2><button class="text-link" data-ex-personal="venues">查看全部 ↗</button></div>
           <ul>${followed.slice(0,5).map(r=>`<li data-ex-id="${e(r.id)}"><span>${e(C.dateLabel(r.start_date))} ${r.phase === 'upcoming' ? '开展' : '已开展'}</span><a class="card-title exhibition-title" href="${e(detailHref(r))}">${e(title(r))}</a><span>${e(town(r))}</span></li>`).join('')}</ul></section>` : ''}
         ${showingFavorites ? `<section class="exhibition-section"><div class="section-title exhibition-section-head"><h2>收藏的场馆</h2></div>
@@ -363,8 +427,8 @@
             <label>第 <select data-ex-filter="page" aria-label="展览页码">${Array.from({length:pages},(_,i)=>option(i+1,i+1,page)).join('')}</select> 页 · 共 ${pages} 页</label>
             <button class="text-link" data-ex-page="${page+1}" ${page===pages?'disabled':''}>下一页 ›</button></nav>` : ''}
         </section>
-        ${galleries.length ? `<section class="exhibition-section" data-ui="exhibition-galleries"><div class="section-title exhibition-section-head"><h2>画廊与小展</h2></div>
-          <ul class="exhibition-gallery-list">${galleries.slice(0,galleryLimit).map(row=>`<li data-ex-id="${e(row.id)}"><div><a class="card-title exhibition-title" href="${e(detailHref(row))}">${e(title(row))}</a>${row.artistFollowed ? '<small>关注的艺术家</small>' : ''}</div><span>${e(town(row))}</span><time datetime="${e(row.end_date)}">至 ${e(C.dateLabel(row.end_date))}</time><div class="exhibition-actions"><button class="text-link exhibition-action" data-ex-want="${e(row.id)}" aria-pressed="${row.log?.status === 'want'}">想去</button><button class="text-link exhibition-action" data-ex-hide="${e(row.id)}">不感兴趣</button></div></li>`).join('')}</ul>
+        ${galleries.length ? `<section class="exhibition-section" data-ui="exhibition-galleries"><div class="section-title exhibition-section-head"><h2>画廊与小展</h2><span class="count-label">${galleries.length} 场</span><span class="exhibition-hint">不配海报；关注的艺术家在前，其余按闭展日期</span></div>
+          <ul class="exhibition-gallery-list">${galleries.slice(0,galleryLimit).map(row=>`<li data-ex-id="${e(row.id)}"><div><a class="card-title exhibition-title" href="${e(detailHref(row))}" lang="ja">${e(title(row))}</a>${row.artistFollowed ? '<small>关注的艺术家</small>' : ''}</div><span>${e(town(row))}</span><time datetime="${e(row.end_date)}" class="${row.close !== null ? 'exhibition-urgent' : ''}">${row.close !== null ? (row.close === 0 ? '今天闭展' : row.close + ' 天后闭展') : '至 ' + e(C.dateLabel(row.end_date))}</time>${actions(row,true)}</li>`).join('')}</ul>
           ${galleries.length > galleryLimit ? '<button class="text-link exhibition-action" data-ex-more-galleries>查看更多画廊与小展</button>' : ''}</section>` : ''}
         ${live && !showingFavorites ? coverage() : ''}
         <details class="exhibition-coverage"><summary>备份我的观展记录</summary><p>笔记、评分、标签和收藏场馆保存在本浏览器。换设备可导出再导入。</p>
@@ -373,8 +437,7 @@
     }
 
     function reader(row, description = {}, names = {}, tab = 'chinese') {
-      const id = row.id, record = records.get(id), form = $('exhibition-record');
-      const draft = form?.dataset.exId === id ? new FormData(form) : null;
+      const id = row.id, record = records.get(id);
       current.set(id, row);
       const origin = C.safeUrl(row.evidence_url);
       const sourceName = id => names[id] || catalog?.coverage?.sources?.[id]?.name || id;
@@ -402,47 +465,85 @@
       const save = `<button class="text-link reader-save" data-ex-favorite="${e(id)}" aria-pressed="${Boolean(record?.favorite)}">${record?.favorite ? '★ 已收藏展览' : '☆ 收藏展览'}</button>`;
       const back = '<button class="text-link" data-action="reader-back">‹ 返回</button>';
       const assessment = recommendation?.importance_assessment || [];
-      const artistSource = C.safeUrl(recommendation?.artist_url) || recommendationUrl;
       const reports = (recommendation?.reports || []).map(C.safeUrl).filter(Boolean);
-      const importanceScore = assessment.length ? `<p><strong>展览重要性 ${e(recommendation.importance_score)}/100${recommendation.provisional ? ' · 暂估' : ''}</strong></p>
-        <ul class="exhibition-source-list">${assessment.map(item => `<li><strong>${e(item.label)} ${e(item.points ?? item.level)}/${e(item.points === undefined ? 3 : item.weight)}</strong></li>`).join('')}</ul>` : '';
       const facts = recommendation?.programme_facts || [];
-      const people = (recommendation?.artists || []).map(artist => {
+      const artists = recommendation?.artists || [];
+      const people = artists.map(artist => {
         const following = followedEntities().some(name=>normal(name) === normal(artist));
-        return `<button class="text-link exhibition-action" data-ex-follow-artist="${e(artist)}" aria-pressed="${following}">${following ? '已关注' : '关注'} ${e(artist)}</button>`;
+        return `<span class="exhibition-artist">${e(artist)} <button class="exhibition-chip" data-ex-follow-artist="${e(artist)}" aria-pressed="${following}">${following ? '已关注' : '关注'}</button></span>`;
       }).join('');
+      const zone = row.timezone || 'Asia/Tokyo', today = C.localDate(zone);
+      const state = phase(C,row,today), remaining = state === 'active' ? C.daysBetween(today,row.end_date) : null;
+      const opensIn = state === 'upcoming' ? C.daysBetween(today,row.start_date) : null;
+      const when = remaining !== null ? `<span class="${remaining <= 14 ? 'exhibition-urgent' : 'exhibition-muted'}">${remaining === 0 ? '今天闭展' : `还剩 ${remaining} 天`}</span>`
+        : opensIn !== null ? `<span class="exhibition-muted">${opensIn} 天后开幕</span>` : state === 'ended' ? '<span class="exhibition-muted">已闭展</span>' : '';
+      const label = recommendation ? recommendationLabels[recommendation.group] || importanceLabels[recommendation.tier] : '';
+      const score = recommendation?.importance_score;
+      const original = row.title_original || title(row), translated = row.title_zh && row.title_zh !== original ? row.title_zh : '';
+      const whyBox = recommendation && !row.related_event ? `<section class="exhibition-why" data-ui="exhibition-ranking-evidence"><h2>为什么推荐 <span>${e(score)}${recommendation.provisional ? ' 暂估' : ''} / 100</span></h2>
+        ${assessment.length ? `<div class="exhibition-why-bar" role="img" aria-label="${e(assessment.map(item=>`${item.label} ${item.points ?? 0}`).join('，'))}">${assessment.map((item,index)=>`<i class="part-${index}" style="width:${Math.max(0,Number(item.points) || 0)}%"></i>`).join('')}</div>
+        <ul class="exhibition-why-legend">${assessment.map((item,index)=>`<li><b class="part-${index}"></b>${e(item.label)} ${e(item.points ?? 0)}<small>/${e(item.weight)}</small></li>`).join('')}</ul>` : ''}
+        ${recommendation.reason ? `<p class="exhibition-why-reason">${e(recommendation.reason)}${recommendationUrl ? ` <a href="${e(recommendationUrl)}" target="_blank" rel="noopener noreferrer">馆方介绍 ↗</a>` : ''}</p>` : ''}
+        ${facts.length ? `<ol class="exhibition-why-facts">${facts.map(fact=>`<li><span>+${e(fact.points)}</span><div>${e(fact.reason)}${fact.quote ? `<q lang="ja">${e(fact.quote)}</q>` : ''}</div></li>`).join('')}</ol>`
+          : recommendation.provisional ? '<p class="compact-note">馆方介绍还没核对，展览事实先按同级场馆的典型水平暂估。核对后分数会自动更新。</p>' : ''}
+        ${recommendation.artist_evidence ? `<p class="compact-note">艺术家：${e(recommendation.artist_evidence)}</p>` : ''}
+        ${reports.length ? `<p class="compact-note">独立报道：${reports.map(url=>`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(new URL(url).hostname.replace(/^www\./,''))} ↗</a>`).join('　')}</p>` : ''}</section>` : '';
+      const related = relatedShows(row, artists);
+      const status = record?.status || null;
+      const segment = (key, name) => `<button type="button" data-ex-status="${e(id)}" data-value="${key}" aria-pressed="${status === key}">${name}</button>`;
       return `<article class="reader-page exhibition-reader" data-ui="exhibition-reader">
         <div class="reader-toolbar">${back}${save}${!row.is_demo && location.protocol !== 'file:' ? '<button class="text-link" data-action="share-exhibition">分享</button>' : ''}</div>
-        <div class="eyebrow"><span class="channel-tag">${e(row.related_event || '展览')}</span>${source ? `<span>${e(source)}</span>` : ''}<span>${e(schedule(row))}</span>${blocks.length ? `<span class="reading-time">约 ${readingMinutes(blocks, language)} 分钟</span>` : ''}</div>
-        <h1 lang="${e(shownTitle === row.title_zh ? 'zh-CN' : language)}">${e(shownTitle)}</h1>
-        <div class="reader-tabs" role="tablist" aria-label="阅读内容"><button role="tab" aria-selected="${tab === 'chinese'}" data-reader-tab="chinese">正文</button><button role="tab" aria-selected="${tab === 'original'}" data-reader-tab="original">原文</button></div>
-        <div class="reader-content" role="tabpanel">
-          ${blocks.length && (tab !== 'original' || description.status === 'excerpt') ? `<p class="article-status original-pending">${description.status === 'excerpt' ? '来源短介' : '原文 · ' + e(C.languageLabels[language] || '外文')}</p>` : ''}
-          <div class="reader-document" lang="${e(language)}">
-            ${image ? `<figure class="article-image exhibition-reader-figure"><img src="${e(image)}" alt="${e(shownTitle)}" decoding="async" referrerpolicy="no-referrer"><figcaption>图片来源：${e(credit || source || '展览来源')}</figcaption></figure>` : ''}
-            ${blocks.length ? newspaperBody(blocks) : `<div class="original-unavailable"><h2>暂未取得公开${row.related_event ? '活动' : '展览'}介绍</h2><p>日期、场馆和来源见下方。</p></div>`}
+        <header class="exhibition-reader-head${image ? ' has-poster' : ''}"><div class="exhibition-reader-title">
+          <div class="eyebrow"><span class="channel-tag">${e(row.related_event || '展览')}</span>${label && !row.related_event ? `<span class="exhibition-importance">${e(label)}</span>` : ''}${score != null && !row.related_event ? `<span class="exhibition-score${recommendation.provisional ? ' estimated' : ''}">${e(score)}${recommendation.provisional ? ' 暂估' : ''}</span>` : ''}${blocks.length ? `<span class="reading-time">约 ${readingMinutes(blocks, language)} 分钟</span>` : ''}</div>
+          <h1 lang="${e(language || 'ja')}">${e(original)}</h1>${translated ? `<p class="exhibition-translated">${e(translated)}</p>` : ''}
+          <dl class="exhibition-facts">
+            <dt>展期</dt><dd>${e(schedule(row))} ${when}</dd>
+            <dt>场馆</dt><dd><span lang="ja">${e(row.venue_name || row.venue || '待确认')}</span>${place(row) ? ' · ' + e(place(row)) : ''} ${venueButton(row.venue_id,row.venue_name || row.venue)}</dd>
+            ${row.types?.length ? `<dt>类型</dt><dd>${e(row.types.map(key=>types[key]).filter(Boolean).join('、'))}</dd>` : ''}
+            ${people ? `<dt>艺术家</dt><dd>${people}</dd>` : ''}
+            ${official ? `<dt>开馆</dt><dd><a href="${e(official)}" target="_blank" rel="noopener noreferrer">开馆时间与票价见场馆官网 ↗</a></dd>` : ''}
+          </dl>${row.date_conflict ? '<p class="compact-note">来源日期有出入，请以场馆官网为准。</p>' : ''}</div>
+          ${image ? `<figure class="exhibition-reader-poster"><img src="${e(image)}" alt="${e(original)}" decoding="async" referrerpolicy="no-referrer" data-ex-image><figcaption>图片来源：${e(credit || source || '展览来源')}</figcaption></figure>` : ''}
+        </header>
+        <div class="exhibition-reader-grid"><div class="exhibition-reader-main">
+          ${whyBox}
+          <section class="exhibition-intro"><h2>展览介绍</h2>
+          <div class="reader-tabs" role="tablist" aria-label="阅读内容"><button role="tab" aria-selected="${tab === 'chinese'}" data-reader-tab="chinese">正文</button><button role="tab" aria-selected="${tab === 'original'}" data-reader-tab="original">原文</button></div>
+          <div class="reader-content" role="tabpanel">
+            ${blocks.length && (tab !== 'original' || description.status === 'excerpt') ? `<p class="article-status original-pending">${description.status === 'excerpt' ? '来源短介' : '原文 · ' + e(C.languageLabels[language] || '外文')}</p>` : ''}
+            <div class="reader-document" lang="${e(language)}">
+              ${blocks.length ? newspaperBody(blocks) : `<div class="original-unavailable"><h2>暂未取得公开${row.related_event ? '活动' : '展览'}介绍</h2><p>日期、场馆和来源见上方与右侧。</p></div>`}
+            </div>
           </div>
+          ${introUrl && !row.is_demo ? `<div class="reader-source-link"><span>原文</span><a href="${e(introUrl)}" target="_blank" rel="noopener noreferrer">${e(introUrl)}</a></div>` : ''}</section>
         </div>
-        ${introUrl && !row.is_demo ? `<div class="reader-source-link"><span>原文</span><a href="${e(introUrl)}" target="_blank" rel="noopener noreferrer">${e(introUrl)}</a></div>` : ''}
-        <section class="exhibition-visit-info"><h2>观展信息</h2><p>${e(town(row))} · ${e(schedule(row))}</p>
-          ${venueButton(row.venue_id,row.venue_name || row.venue)}
-          ${people ? `<div class="exhibition-actions">${people}</div>` : ''}
-          ${row.date_conflict ? '<p class="compact-note">来源日期有出入，请核对场馆官网。</p>' : ''}
-          ${official ? `<p><a href="${e(official)}" target="_blank" rel="noopener noreferrer">场馆官方展讯 ↗</a></p>` : ''}
-          ${importanceScore ? `<details class="exhibition-coverage" data-ui="exhibition-ranking-evidence"><summary>推荐依据</summary>${importanceScore}
-            ${recommendation.provisional ? `<p>${assessment.find(item=>item.label === '展览事实')?.points ? '展览事实按同级场馆样本暂估。' : '本届节目的评分依据待核对。'}</p>` : ''}
-            ${recommendation.reason ? `<p>${e(recommendation.reason)}${recommendationUrl ? ` <a href="${e(recommendationUrl)}" target="_blank" rel="noopener noreferrer">核对来源 ↗</a>` : ''}</p>` : ''}
-            ${facts.length ? `<ul>${facts.map(fact=>`<li>+${e(fact.points)} ${e(fact.reason)}</li>`).join('')}</ul>` : ''}
-            ${recommendation.artist_evidence ? `<p>${e(recommendation.artist_evidence)}${artistSource ? ` <a href="${e(artistSource)}" target="_blank" rel="noopener noreferrer">艺术家资料 ↗</a>` : ''}</p>` : ''}
-            ${reports.length ? `<ul class="exhibition-source-list">${reports.map(url=>`<li><a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(new URL(url).hostname.replace(/^www\./,''))} 报道 ↗</a></li>`).join('')}</ul>` : ''}</details>` : ''}
-          ${sourceList ? `<ul class="exhibition-evidence">${sourceList}</ul>` : ''}
-        </section>
-        <form id="exhibition-record" data-ex-id="${e(id)}"><h3>我的观展记录</h3><div class="exhibition-record-fields">
-          <label>标签<select name="status">${[['','未设置'],...Object.entries(statuses)].map(([v,n])=>option(v,n,draft ? draft.get('status') : record?.status || '')).join('')}</select></label>
-          <label>评分<select name="rating">${[['','未评分'],...[1,2,3,4,5].map(n=>[n,n+' / 5'])].map(([v,n])=>option(v,n,draft ? Number(draft.get('rating')) || '' : record?.rating || '')).join('')}</select></label>
-          <label class="exhibition-checkbox"><input type="checkbox" name="favorite" ${(draft ? draft.has('favorite') : record?.favorite)?'checked':''}> 收藏展览</label>
-        </div><label class="exhibition-note">观后笔记<textarea name="note" rows="5" maxlength="4000" placeholder="记下作品和观感">${e(draft ? draft.get('note') : record?.note || '')}</textarea></label>
-        <button class="button secondary" type="submit">保存记录</button></form><div class="reader-toolbar reader-end">${back}${save}</div></article>`;
+        <section id="exhibition-record" class="exhibition-record" data-ex-id="${e(id)}" aria-labelledby="exhibition-record-title"><h2 id="exhibition-record-title">我的观展记录</h2>
+            <div class="exhibition-segment" role="group" aria-label="标签">${segment('want','想去')}${segment('visited','去过')}${segment('uninterested','不感兴趣')}</div>
+            ${status === 'visited' ? `<p class="exhibition-record-label">评分</p>${stars(id,record?.rating,true)}
+              <label class="exhibition-record-label" for="exhibition-visited-on">观展日期</label><input type="date" id="exhibition-visited-on" data-ex-visited="${e(id)}" value="${e(record?.visited_on || '')}" max="${e(today)}">` : ''}
+            <label class="exhibition-record-label" for="exhibition-note">观后笔记</label>
+            <textarea id="exhibition-note" data-ex-note="${e(id)}" rows="6" maxlength="4000" placeholder="记下印象最深的作品、动线、同行的人……">${e(record?.note || '')}</textarea>
+            <p class="exhibition-saved" data-ex-saved aria-live="polite">${record?.note ? '已保存在这台设备' : '停止输入后自动保存'}</p>
+          </section>
+        <aside class="exhibition-reader-side">
+          ${related.length ? `<section class="exhibition-related"><h2>${artists.length ? '同一位艺术家与同馆的其他展' : '同馆的其他展'}</h2><ul>${related.map(other=>`<li><a class="exhibition-title" href="${e(detailHref(other))}" lang="ja">${e(title(other))}</a><span>${e(other.venue || '')}${other.end_date ? ' · 至 ' + e(C.dateLabel(other.end_date)) : ''}</span></li>`).join('')}</ul></section>` : ''}
+          ${sourceList ? `<section class="exhibition-sources"><h2>来源</h2><ul class="exhibition-evidence">${sourceList}</ul></section>` : ''}
+        </aside></div>
+        <div class="reader-toolbar reader-end">${back}${save}</div></article>`;
+    }
+    function relatedShows(row, artists) {
+      load();
+      const items = catalog?.items || [], today = C.localDate('Asia/Tokyo');
+      const names = artists.map(name=>normal(name).replace(/\s/g,'')).filter(name=>name.length >= 2);
+      const byArtist = other => names.some(name=>(other.recommendation?.artists || []).some(person=>normal(person).replace(/\s/g,'') === name)
+        || normal(other.title_original).replace(/\s/g,'').includes(name));
+      const seen = new Set([row.duplicate_group || row.id]);
+      return items.filter(other=>{
+        const key = other.duplicate_group || other.id;
+        if (seen.has(key) || other.related_event || !other.end_date || other.end_date < today) return false;
+        if (!(byArtist(other) || (row.venue_id && other.venue_id === row.venue_id))) return false;
+        seen.add(key); return true;
+      }).sort((a,b)=>Number(byArtist(b)) - Number(byArtist(a)) || String(a.end_date).localeCompare(String(b.end_date))).slice(0,6);
     }
     function inlineReader(id, dataset, tab) {
       const detail = details.get(id);
@@ -478,12 +579,14 @@
         : excerpt ? {status:'excerpt',paragraphs:[excerpt.intro_excerpt],source:excerpt.source,url:excerpt.url} : {};
       return reader(row,description,{},tab);
     }
-    function update(id, changes) {
+    function update(id, changes, announce = true, redraw = true) {
       if (!current.has(id)) return;
       if (!records.has(id) && records.size >= 5000) { toast('观展记录已达到 5000 条，可先导出备份'); return; }
       const row = {id,status:null,favorite:false,rating:null,note:'',...records.get(id),...changes,title:title(current.get(id)).slice(0,600)};
+      if (!row.visited_on) delete row.visited_on;
       if (row.status || row.favorite || row.rating || row.note) records.set(id,row); else records.delete(id);
-      persist('观展记录已保存'); rerender();
+      persist(announce ? '观展记录已保存' : null);
+      if (redraw) rerender();
     }
     function toggleVenue(id) {
       if (venues.has(id)) {
@@ -531,13 +634,14 @@
       const button = event.target.closest?.('button');
       if (!button || !isActive()) return;
       const d = button.dataset;
+      if ('exStatus' in d || 'exRate' in d || 'exFavorite' in d) flushNote();
       if ('exToggleFilters' in d) {
         filtersOpen = !filtersOpen;
         button.setAttribute('aria-expanded', String(filtersOpen));
         $('exhibition-filter-panel').hidden = !filtersOpen;
       }
       else if ('exPersonal' in d) personalView(filter.personal === d.exPersonal ? 'all' : d.exPersonal);
-      else if ('exStage' in d) { filter.stage=d.exStage; filter.sort=defaultSort(d.exStage); filter.page=1; galleryLimit=8; rerender(); }
+      else if ('exStage' in d) { if (filter.personal !== 'all') Object.assign(filter,{personal:'all',scope:'JP'}); filter.stage=d.exStage; filter.sort=defaultSort(d.exStage); filter.page=1; galleryLimit=8; rerender(); }
       else if ('exMoreGalleries' in d) { galleryLimit += size; rerender(); }
       else if ('exFollowArtist' in d && saveFollowedEntities) {
         const artist = d.exFollowArtist, people = followedEntities();
@@ -548,12 +652,14 @@
         saveFollowedEntities(next).catch(error=>toast(error.message));
       }
       else if ('exVenue' in d) toggleVenue(d.exVenue);
+      else if ('exStatus' in d) setStatus(d.exStatus,d.value);
+      else if ('exRate' in d) { const n = Number(d.value); update(d.exRate,{rating:records.get(d.exRate)?.rating === n ? null : n},false); toast('评分已保存'); }
+      else if ('exUndo' in d) { $('exhibition-undo').hidden = true; const restore = undo; undo = null; restore?.(); }
+      else if ('exType' in d) { filter.medium = filter.medium === d.exType ? 'all' : d.exType; filter.page = 1; galleryLimit = 8; rerender(); }
       else if ('exHide' in d) update(d.exHide,{status:records.get(d.exHide)?.status === 'uninterested' ? null : 'uninterested'});
       else if ('exWant' in d) update(d.exWant,{ status:records.get(d.exWant)?.status === 'want' ? null : 'want' });
       else if ('exFavorite' in d) {
         const favorite = !records.get(d.exFavorite)?.favorite;
-        const form = $('exhibition-record');
-        if (form?.dataset.exId === d.exFavorite) form.elements.favorite.checked = favorite;
         update(d.exFavorite,{favorite});
       }
       else if ('exClosing' in d) { filter.stage='closing'; filter.page=1; rerender(); goToResults(); }
@@ -586,6 +692,7 @@
         }
         if (focused) document.querySelector(`[data-ex-filter="${field}"]`)?.focus({preventScroll:true});
       }
+      if (input.matches?.('[data-ex-visited]')) { update(input.dataset.exVisited,{visited_on:input.value || null},false); toast('观展日期已更新'); return; }
       if (input.id === 'exhibition-import' && input.files?.[0]) try {
         if (input.files[0].size > 25_000_000) throw new Error('观展记录文件过大');
         const value = JSON.parse(await input.files[0].text());
@@ -594,12 +701,24 @@
         records=combined; venues=combinedVenues; persist('观展备份已导入，原有记录优先'); rerender();
       } catch (error) { toast(error.message); input.value=''; }
     });
-    document.addEventListener('submit',event => {
-      if (event.target.id !== 'exhibition-record') return;
-      event.preventDefault();
-      const data = new FormData(event.target);
-      update(event.target.dataset.exId,{status:data.get('status') || null,rating:Number(data.get('rating')) || null,
-        favorite:data.has('favorite'),note:String(data.get('note')).trim()});
+    let noteTimer;
+    function flushNote() {
+      if (!noteTimer) return;
+      clearTimeout(noteTimer); noteTimer = null;
+      const input = document.querySelector('[data-ex-note]');
+      if (input) update(input.dataset.exNote,{note:input.value.trim()},false,false);
+    }
+    document.addEventListener('input',event => {
+      const input = event.target;
+      if (!isActive() || !input.matches?.('[data-ex-note]')) return;
+      const status = document.querySelector('[data-ex-saved]');
+      if (status) status.textContent = '正在输入…';
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(()=>{
+        noteTimer = null;
+        update(input.dataset.exNote,{note:input.value.trim()},false,false);
+        if (status) status.textContent = '已保存在这台设备';
+      },900);
     });
     const readerTitle = (id, tab) => {
       const row = current.get(id);
@@ -616,7 +735,12 @@
       return {entries,pending,failed,includesLegacy:catalog?.includes_legacy_events};
     }
     const hidden = id => records.get(id)?.status === 'uninterested';
-    return { view, inlineReader, readerTitle, calendarInventory, hidden, searchQuery: () => filter.query, setSearchQuery, listState: () => ({...filter, filtersOpen}), restoreList, isLoading: () => pending };
+    const status = id => records.get(id)?.status || null;
+    function toggleWant(id) {
+      if (!current.has(id)) { const row = catalog?.items?.find(item=>item.id === id); if (!row) return; current.set(id,row); }
+      setStatus(id,'want');
+    }
+    return { view, inlineReader, readerTitle, calendarInventory, hidden, status, toggleWant, searchQuery: () => filter.query, setSearchQuery, listState: () => ({...filter, filtersOpen}), restoreList, isLoading: () => pending };
   }
   const api = { create, phase, closingDays, rank, parseLog, parseVenues };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

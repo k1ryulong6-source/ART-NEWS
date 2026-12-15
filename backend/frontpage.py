@@ -7,8 +7,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .news_signals import JURY, NOT_RESULT, REOPEN_PLAN, WINNER_BIO, development
+
 ROOT = Path(__file__).resolve().parents[1]
-EDITORIAL_POINTS = {'major': 56, 'outcome': 46, 'programme': 30, 'reporting': 22, 'ordinary': 16, 'service': 6}
+EDITORIAL_POINTS = {'major': 56, 'outcome': 46, 'announcement': 42, 'programme': 30, 'reporting': 22, 'ordinary': 16, 'service': 6}
 EVENTS = (
     ('art', 'venice', r'venice(?:[ -]+(?:art|architecture))?[ -]+biennal[ei]|venedig[ -]+biennale|biennale (?:arte|di venezia)|威尼斯(?:艺术|藝術|建筑|建築)?[双雙]年展|(?:ヴェネ(?:チ|ツィ)ア|ベネチア)[・\s]*ビエンナーレ'),
     ('art', 'whitney', r'whitney biennial|惠特尼[双雙]年展|ホイットニー.{0,3}ビエンナーレ'),
@@ -65,20 +67,26 @@ def frontpage_signals(row, rank):
     topic = next((key for desk, key, pattern in EVENTS if desk == row.get('channel') and pattern.search(title)), None)
     if topic == 'venice' and ARCHITECTURE.search(title):
         topic = 'venice-architecture'
+    if topic and WINNER_BIO.search(title):
+        topic = None
     action = None
     service_title = bool(SERVICE.search(title))
+    if not rank.get('obituary') and not service_title and not re.match(r"here.s what we.re reading", excerpt):
+        if signal := development(row):
+            return signal
+    result_title = RESULT.search(title) and not JURY.search(title) and not NOT_RESULT.search(title)
     if topic and not service_title and APPOINTMENT.search(title + ' ' + excerpt) and re.search(r'curat|comisari|芸術監督|策展|kuratiert', title):
         action = 'curator'
-    elif topic and not service_title and RESULT.search(title):
+    elif topic and not service_title and result_title:
         action = 'audience-awards' if AUDIENCE.search(title + ' ' + excerpt) else 'awards'
 
     if rank.get('obituary') or service_title or re.match(r"here.s what we.re reading", excerpt):
         category = 'service'
-    elif action == 'curator' or (INSTITUTION.search(title) and INSTITUTION_CHANGE.search(title)):
+    elif action == 'curator' or (INSTITUTION.search(title) and INSTITUTION_CHANGE.search(title) and not REOPEN_PLAN.search(title)):
         category = 'major'
-    elif RESULT.search(title):
+    elif result_title:
         category = 'outcome'
-    elif PROGRAMME.search(title):
+    elif PROGRAMME.search(title) or JURY.search(title) and 'announced' in title:
         category = 'programme'
     elif row.get('kind') in ('interview', 'work', 'photobook') or REPORTING.search(title):
         category = 'reporting'
@@ -189,6 +197,10 @@ def frontpage_rows(snapshot, priorities, instant, preferences=None, headlines=No
         score = importance.get(editorial['category'], importance['ordinary'])
         if age is not None:
             score += cfg.get('freshness_points', 20) * max(0, 1 - age / freshness_hours)
+            # The fallback week is for slow desks. Avoid letting a week-old
+            # award dominate reporting published this morning.
+            score -= cfg.get('fallback_decay_points', 18) * min(1, max(0, age - freshness_hours)
+                                                               / max(1, fallback_hours - freshness_hours))
         if due_days is not None and 0 <= due_days <= action_days:
             score += cfg.get('event_points', 8) * (1 - due_days / action_days)
         score -= rank.get('recommendation_penalty', 0)

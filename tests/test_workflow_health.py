@@ -60,3 +60,41 @@ class WorkflowHealthTests(unittest.TestCase):
         report, issue = self.check([])
         self.assertEqual(report['status'], 'stale')
         self.assertEqual(issue, ':no_recent_success')
+
+    def test_missing_schedule_needs_six_hours_and_confirmed_idle_success(self):
+        from backend.workflow_health import collection_overdue
+        now = datetime(2026,10,15,8,tzinfo=timezone.utc)
+        old = self.row()
+        self.assertTrue(collection_overdue([old],now))
+        for rows in ([], [{}], [self.row(updated='2026-10-15T02:00:00Z')],
+                     [self.row(conclusion='failure'),old], [self.row(conclusion='cancelled'),old],
+                     [old,self.row(status='pending')],[self.row(updated='bad')]):
+            self.assertFalse(collection_overdue(rows,now))
+
+    def test_missed_schedule_dispatches_only_news_and_respects_active_writer(self):
+        import json
+        import os
+        import runpy
+        from io import BytesIO
+        from pathlib import Path
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        for status in ('completed','queued','in_progress'):
+            calls = []
+            def fake(request, **kwargs):
+                if request.data:
+                    calls.append(json.loads(request.data))
+                    response = BytesIO()
+                    response.status = 204
+                    return response
+                row = self.row(status=status if 'autotranslate.yml' in request.full_url else 'completed',
+                               updated='2001-10-15T00:00:00Z',created='2001-10-15T00:00:00Z')
+                return BytesIO(json.dumps({'workflow_runs':[row]}).encode())
+            with TemporaryDirectory() as directory:
+                event = Path(directory)/'event.json'
+                event.write_text('{}')
+                env = {'GITHUB_EVENT_PATH':str(event),'GITHUB_EVENT_NAME':'schedule',
+                       'GITHUB_TOKEN':'test','GITHUB_REPOSITORY':'example/test'}
+                with patch.dict(os.environ,env), patch('urllib.request.urlopen',fake):
+                    runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/recover_collection.py'))
+            self.assertEqual(calls,[{'ref':'main','inputs':{'recovery_only':True}}] if status=='completed' else [])

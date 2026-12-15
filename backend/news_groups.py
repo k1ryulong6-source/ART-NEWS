@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 
+from .news_signals import development
 from .frontpage import APPOINTMENT, ARCHITECTURE, EVENTS, REPORTING, frontpage_signals
 
 EDITION = re.compile(r'第\s*(\d{1,3})\s*(?:回|届|屆)|\b(\d{1,3})(?:st|nd|rd|th|ª|ème|e)\b', re.I)
@@ -94,6 +95,13 @@ def news_groups(rows):
         if url := article_url(row.get('canonical_url')):
             join(('url', url), identifier)
         instant = published_at(row)
+        if instant is None and row.get('source_id') == 'tate-press':
+            # The index gives a calendar day only. Use it solely to match
+            # announcements, without altering freshness or published_at.
+            try:
+                instant = datetime.strptime(row.get('excerpt_original') or '', '%d %b %Y').replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
         if instant is None:
             continue
         title = words(row.get('title_original'))
@@ -103,14 +111,27 @@ def news_groups(rows):
             if source := row.get('source_id'):
                 loose_title = tuple(word for word in title if word not in ('of', 'for', 'the'))
                 join(('version', source, instant, loose_title, lead), identifier)
-        if match := appointment(row):
+        if signal := development(row):
+            announcements.append((instant, identifier, signal['story'], signal.get('edition_year'), None))
+        elif match := appointment(row):
             story, year, ordinal = match
             if year and ordinal:
                 edition_years[story, ordinal].add(year)
             announcements.append((instant, identifier, story, year, ordinal))
 
+    # Infer a missing year only from a unique dated edition within the
+    # announcement window. Never bridge conflicting years via a generic title.
+    dated = defaultdict(list)
+    for stamp, _, story, year, _ in announcements:
+        if year:
+            dated[story].append((stamp, year))
     windows = {}
     for instant, identifier, story, year, ordinal in sorted(announcements):
+        if not year and not ordinal and not story.endswith(':curator'):
+            close = {value for stamp, value in dated[story] if abs(stamp - instant) <= timedelta(days=3)}
+            if len(close) > 1:
+                continue
+            year = next(iter(close), 'undated')
         known = edition_years.get((story, ordinal), set())
         if len(known) > 1 or (not year and not ordinal):
             continue

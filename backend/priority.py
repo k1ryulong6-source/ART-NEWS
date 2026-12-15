@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .news_signals import WINNER_BIO, development
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -24,7 +26,12 @@ def classify(row, events=(), reference=None, rules=None):
     obituary = bool(re.search(rules.get('obituary_pattern', r'(?!)'),
                               row.get('title_original') or row.get('title_zh') or '', re.I))
     reasons = []; importance = 'normal'
-    if re.search(rules['major_events_pattern'], text, re.I):
+    announcement = development(row)
+    if announcement:
+        importance = 'high'
+        reasons.append('重要事件进展 · ' + announcement['story'])
+    elif re.search(rules['major_events_pattern'], text, re.I) and not WINNER_BIO.search(
+            (row.get('title_original') or '').casefold()):
         importance = 'high'; reasons.append('重大影展／奖项相关信号，自动初判')
     if re.search(rules['major_impact_pattern'], text, re.I):
         importance = 'high'; reasons.append('机构／行业重大变化相关信号，自动初判')

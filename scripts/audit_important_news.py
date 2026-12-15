@@ -9,6 +9,7 @@ from backend.storage import ROOT, now
 from backend.priority import classify, rank_snapshot, priority_key
 from backend.autonomous_translation import write_json
 from backend.editorial_regions import regional_coverage
+from backend.source_contribution import contribution
 
 snapshot = read_snapshot(ROOT / 'data/live.json')
 policy = json.loads((ROOT / 'config/news-watch.json').read_text())
@@ -42,10 +43,12 @@ important = [{key: row.get(key) for key in ('id', 'source_id', 'title_original',
              | {'translation_priority': priorities[row['id']], 'has_original_body': bool(row.get('article_blocks_json'))}
              for row in snapshot['content'] if priorities[row['id']]['importance'] == 'high' and priorities[row['id']]['fresh']]
 important.sort(key=priority_key)
+config = json.loads((ROOT / 'config/sources.json').read_text())
 report = {'checked_at': now(), 'list_audit_at': audit.get('checked_at'),
           'scope': 'configured_sources_current_lists_only', 'global_completeness': 'unknown',
           'core_source_problems': problems, 'missing_important_items': missing,
-          'editorial_regions': regional_coverage(snapshot, json.loads((ROOT / 'config/sources.json').read_text()), audit),
+          'editorial_regions': regional_coverage(snapshot, config, audit),
+          'source_contribution': contribution(snapshot, config, audit, priorities),
           'fresh_important_items': important,
           'awaiting_AI_count': sum(row['language'] != 'zh' and row['editorial_status'] not in ('reviewed', 'translated') for row in important),
           'without_original_body_count': sum(not row['has_original_body'] for row in important),

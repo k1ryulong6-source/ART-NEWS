@@ -50,7 +50,36 @@
   const machineReady = row => row.machine_translation_ready !== false && String(row.article_translation_provider || '').startsWith('offline-m2m100:') && row.translation_status === 'machine' && Boolean(row.article_translation_hash && (row.article_translation_json || (bodyPending(row) && row.has_translation_body)) && row.translated_title_zh);
   const priorityOf = row => { const value = root.CULTURE_BOOTSTRAP?.priorities?.[row.id]; return value?.source_title === row.title_original ? value : null; };
   const priorityRank = row => Number(priorityOf(row)?.priority?.slice(1) || 2);
-  const priorityCompare = (a, b) => { const x=priorityOf(a)||{}, y=priorityOf(b)||{}, importance={high:0,medium:1,normal:2}; return priorityRank(a)-priorityRank(b) || (importance[x.importance]??2)-(importance[y.importance]??2) || (x.due?.days??999)-(y.due?.days??999) || String(b.published_at||'').localeCompare(String(a.published_at||'')); };
+  // The public news list has its own freshness curve. Queue priority is
+  // retained for explicit filters, but no longer pins month-old P1 stories.
+  const newsScores = new WeakMap();
+  function newsScore(row, now) {
+    const rank = priorityOf(row) || {}, cfg = root.CULTURE_BOOTSTRAP?.preferences?.frontpage || {};
+    const cached = newsScores.get(row);
+    if (cached && cached.now === now && cached.rank === rank && cached.cfg === cfg && cached.date === row.published_at) return cached.score;
+    const points = cfg.editorial_points || {};
+    const category = rank.frontpage_editorial?.category || 'ordinary';
+    const published = Date.parse(row.published_at);
+    const hours = (now - published) / 3600000;
+    const age = Number.isFinite(hours) && hours >= -2 ? Math.max(0, hours) : 30 * 24;
+    const relevance = points[category] ?? ({major:56,outcome:46,announcement:42,programme:30,reporting:22,ordinary:16,service:6}[category] ?? 16);
+    let urgency = null;
+    if (rank.due?.date && rank.due.timezone) {
+      try { urgency = daysBetween(localDate(rank.due.timezone, new Date(now)), rank.due.date); }
+      catch { urgency = null; }
+    }
+    const windowDays = Math.max(1, cfg.event_window_days ?? 7);
+    const timeBonus = urgency !== null && urgency >= 0 && urgency <= windowDays ? (cfg.event_points ?? 8) * (1 - urgency / windowDays) : 0;
+    const score = relevance + (cfg.freshness_points ?? 20) * Math.max(0, 1 - age / Math.max(1, cfg.freshness_hours ?? 72)) - age / 4 + timeBonus
+      - (rank.recommendation_penalty || 0) - (rank.obituary ? cfg.obituary_penalty ?? 32 : 0);
+    newsScores.set(row, {now, rank, cfg, date:row.published_at, score});
+    return score;
+  }
+  function priorityCompare(a,b) {
+    const now = Math.floor(Date.now() / 60000) * 60000;
+    return newsScore(b,now) - newsScore(a,now) || String(b.published_at || '').localeCompare(String(a.published_at || ''))
+      || String(a.id).localeCompare(String(b.id));
+  }
   function distinctNews(rows) {
     const groups = new Map();
     const quality = row => Number(headlineReady(row)) * 2 + Number(row.article_status === 'collected');
@@ -194,7 +223,7 @@
   }
   function frontpageRows(available, preferences, context) {
     const cfg = preferences.frontpage || {}, leadHours = cfg.lead_hours ?? 72, fallbackHours = cfg.fallback_hours ?? 168;
-    const importance = {major:56,outcome:46,programme:30,reporting:22,ordinary:16,service:6,...cfg.editorial_points};
+    const importance = {major:56,outcome:46,announcement:42,programme:30,reporting:22,ordinary:16,service:6,...cfg.editorial_points};
     const freshnessHours = Math.max(1, cfg.freshness_hours ?? 72), eventWindowDays = Math.max(1, cfg.event_window_days ?? 7);
     const instant = context?.mode === 'demo' && context.reference_date ? new Date(context.reference_date + 'T12:00:00Z') : new Date();
     const eventDays = due => {
@@ -227,7 +256,9 @@
       const editorial = rank.frontpage_editorial || {};
       const freshness = age === null ? 0 : (cfg.freshness_points ?? 20) * Math.max(0, 1 - age / freshnessHours);
       const event = days !== null && days >= 0 && days <= eventWindowDays ? (cfg.event_points ?? 8) * (1 - days / eventWindowDays) : 0;
-      const score = (importance[editorial.category] ?? importance.ordinary) + freshness + event
+      const fallbackDecay = age === null ? 0 : (cfg.fallback_decay_points ?? 18)
+        * Math.min(1, Math.max(0, age - freshnessHours) / Math.max(1, fallbackHours - freshnessHours));
+      const score = (importance[editorial.category] ?? importance.ordinary) + freshness + event - fallbackDecay
         - (rank.recommendation_penalty || 0) - (obituary ? cfg.obituary_penalty ?? 32 : 0);
       const row = {...original, frontpage_score:score, frontpage_age_hours:age, frontpage_obituary:obituary, frontpage_editorial:editorial, frontpage_basis:age === null ? 'confirmed_upcoming_event' : 'published_at'};
       (age === null ? undated : known).push(row);

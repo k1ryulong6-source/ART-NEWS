@@ -188,27 +188,76 @@ def top_records(source, payload):
 MONTHS = {name: index for index, name in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
 
 
-def tate_records(source, payload):
+def tate_press_records(source, payload):
+    """The press index is a day-only listing. Never invent a publication time."""
+    soup = BeautifulSoup(payload, 'html.parser')
+    records = {}
+    for card in soup.select('.card-content__inner'):
+        anchor = card.select_one('.card__title a[href^="/press/press-releases/"]')
+        if not anchor:
+            continue
+        title = anchor.get_text(' ', strip=True)
+        if title:
+            url = urljoin(source['feed_url'], anchor['href'])
+            stamp = card.select_one('.card__when--date')
+            row = content_record(source, title, url, stamp.get_text(' ', strip=True) if stamp else '')
+            if stamp:
+                row['excerpt_original'] = row['raw_excerpt']
+                row['excerpt_origin'] = 'publisher'
+            records[row['id']] = row
+    if not records:
+        raise ValueError('Tate press index missing')
+    return list(records.values()), [], []
+
+
+def tate_range(text):
+    from .programmes import MONTHS_EN
+    months = {**MONTHS, **MONTHS_EN}
+    match = re.fullmatch(r"(\d{1,2}) ([A-Za-z]+)(?: (\d{4}))?\s*[–—-]\s*(\d{1,2}) ([A-Za-z]+) (\d{4})", text)
+    if not match or match[2] not in months or match[5] not in months:
+        return None
+    try:
+        start = date(int(match[3] or match[6]), months[match[2]], int(match[1]))
+        end = date(int(match[6]), months[match[5]], int(match[4]))
+    except ValueError:
+        return None
+    if start <= end:
+        return start.isoformat(), end.isoformat()
+
+
+def tate_records(source, payload, *, fetcher=None, errors=None):
     soup = BeautifulSoup(payload, "html.parser")
     records, events, links, seen = [], [], [], set()
+    fetched = 0
     for anchor in soup.select('a[href*="/whats-on/tate-modern/"]'):
-        title_node, dates = anchor.select_one(".card__title"), anchor.select_one(".event-info__date")
-        tags, venue = anchor.select_one(".card-tags"), anchor.select_one(".event-info__venue")
-        if not title_node or not dates or not tags or not venue or tags.get_text(" ", strip=True) != "Exhibition" or venue.get_text(" ", strip=True) != "Tate Modern":
-            continue
-        original = dates.get_text(" ", strip=True)
-        match = re.fullmatch(r"(\d{1,2}) ([A-Za-z]{3})(?: (\d{4}))?\s*[–—-]\s*(\d{1,2}) ([A-Za-z]{3}) (\d{4})", original)
-        if not match or match[2] not in MONTHS or match[5] not in MONTHS:
-            continue
-        # Inherit the explicitly printed year only for a non-cross-year range.
-        if not match[3] and MONTHS[match[2]] > MONTHS[match[5]]:
-            continue
-        start = date(int(match[3] or match[6]), MONTHS[match[2]], int(match[1])).isoformat()
-        end = date(int(match[6]), MONTHS[match[5]], int(match[4])).isoformat()
         url = canonical_url(urljoin(source["feed_url"], anchor["href"]))
-        if url in seen:
+        parts = urlsplit(url)
+        if (parts.netloc != urlsplit(source['feed_url']).netloc or parts.scheme != 'https'
+                or not re.fullmatch(r'/whats-on/tate-modern/[^/]+/?', parts.path) or url in seen):
+            continue
+        title_node = anchor.select_one(".card__title, .event-card-text__title")
+        tags = anchor.select_one(".card-tags, .event-card-text__label")
+        info = [node.get_text(" ", strip=True) for node in anchor.select(".event-info__venue, .event-info, .event-info__date")]
+        if not title_node or not tags or tags.get_text(' ', strip=True) not in ('Exhibition', 'Exhibitions') or 'Tate Modern' not in info:
             continue
         seen.add(url)
+        original = next((label for label in info if tate_range(label)), '')
+        if not original and fetcher and fetched < 6:
+            fetched += 1
+            try:
+                detail = BeautifulSoup(fetcher(url), 'html.parser')
+                labels = [node.get_text(' ', strip=True) for node in detail.select('.content-block--dates__item')]
+                ranges = {label for label in labels if tate_range(label)}
+                if len(ranges) == 1:
+                    original = ranges.pop()
+                elif errors is not None:
+                    errors.append({'url':url, 'error':'unverified_date_range'})
+            except (OSError, ValueError) as exc:
+                if errors is not None:
+                    errors.append({'url':url,'error':type(exc).__name__})
+        if not original:
+            continue
+        start, end = tate_range(original)
         title = title_node.get_text(" ", strip=True)
         summary = f"伦敦 Tate Modern 展览《{title}》，展期 {start} 至 {end}。展期来自场馆官网；票价、开放日及预约请核对原文。"
         record = content_record(source, title, url, summary=summary)
@@ -292,7 +341,7 @@ def zeitz_records(source, payload):
     return records, events, links
 
 
-ADAPTERS = {"rss": rss_records, "eiga_releases": eiga_records, "top_exhibitions": top_records, "tate_exhibitions": tate_records, "map_exhibitions": map_records, "zeitz_exhibitions": zeitz_records}
+ADAPTERS = {"rss": rss_records, "eiga_releases": eiga_records, "top_exhibitions": top_records, "tate_exhibitions": tate_records, "tate_press": tate_press_records, "map_exhibitions": map_records, "zeitz_exhibitions": zeitz_records}
 
 
 def run_ingestion(store, source_ids=None, fetcher=get_url):
@@ -313,6 +362,10 @@ def run_ingestion(store, source_ids=None, fetcher=get_url):
     for source in ordered_sources(config["sources"]):
         if not source.get("enabled") or source["access_status"] != "reviewed" or (source_ids and source["id"] not in source_ids):
             continue
+        if (source.get('adapter') == 'bfi_programme' and source.get('season_end')
+                and datetime.now(ZoneInfo(source['timezone'])).date().isoformat() > source['season_end']):
+            results.append({'source':source['id'], 'status':'skipped', 'reason':'season_ended', 'fetched':0, 'events':0, 'inserted':0})
+            continue
         run_id = store.begin_run(source["id"])
         try:
             method = source.get("adapter", "rss")
@@ -327,7 +380,8 @@ def run_ingestion(store, source_ids=None, fetcher=get_url):
             for page in pages[:6]:
                 current = {**source, **page, "feed_url": page["url"]}
                 try:
-                    records, events, links = handler(current, fetcher(page["url"]))
+                    options = {'fetcher':fetcher, 'errors':page_errors} if method == 'tate_exhibitions' else {}
+                    records, events, links = handler(current, fetcher(page["url"]), **options)
                 except Exception as exc:
                     message = type(exc).__name__ + (f" HTTP {exc.code}" if isinstance(exc, HTTPError) else "")
                     page_errors.append({'url': page['url'], 'error': message})

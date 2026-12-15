@@ -702,3 +702,129 @@ class ExhibitionInventoryTests(unittest.TestCase):
         result = merge_observations(old, [later], self.settings, self.instant)
         self.assertEqual(len(result), 2)
         self.assertEqual(next(r for r in result if r['start_date'] == '2026-11-01')['id'], old[0]['id'])
+
+
+class ProgrammeAttributionTests(unittest.TestCase):
+    def facts(self, *paragraphs, venue=None):
+        from backend.exhibition_programme import programme_evidence
+        return {f['kind']: f for f in programme_evidence(
+            [{'url': 'https://museum.example/show', 'paragraphs': list(paragraphs)}], [venue])}
+
+    def test_named_roundup_is_one_vote_but_never_an_exhibit_inventory(self):
+        for title, headline, venue, wrong, right in (
+            ('アンドリュー・ワイエス展', 'いま、関西で見たい展覧会5選：アンドリュー・ワイエス展、源氏物語',
+             'あべのハルカス美術館', '本展では、源氏物語にまつわる写本など約250点を紹介する。',
+             '日本初公開作品15点を含む100点の作品が国内外から集結する。'),
+            ('ミュシャ展 アール・ヌーヴォーの女神たち', '27、28日に開幕した美術展「ミュシャ展 アール・ヌーヴォーの女神たち」',
+             '下関市立美術館', '本展では他館の日本初公開作品約300点を展示。', '本展では約150点の作品を展示。'),
+        ):
+            with self.subTest(title=title):
+                row = {'id': 'art', 'title_original': title, 'venue': venue,
+                       'evidence': [{'url': 'https://museum.example/show', 'source': 'museum', 'official': True}]}
+                article = {'canonical_url': 'https://editor.example/roundup', 'title_original': headline,
+                           'excerpt_original': venue, 'article_text': wrong}
+                intro = {**row['evidence'][0], 'status': 'introduction', 'paragraphs': [right]}
+                add_recommendations({'art': row}, {}, introductions={'art': intro}, news=[article])
+                rec = row['recommendation']
+                self.assertEqual(rec['reports'], [article['canonical_url']])
+                self.assertEqual([f['quote'] for f in rec['programme_facts'] if f['kind']=='quantity'], [right])
+                self.assertTrue(all(f['url']==intro['url'] for f in rec['programme_facts']))
+
+    def test_series_uses_multiple_articles_but_one_vote_and_no_promotion(self):
+        title, venue = '国際絵画の近代展', '東京試験美術館'
+        def news(path, prefix, paragraph):
+            return {'canonical_url': 'https://editor.example/'+path, 'title_original': prefix+title,
+                    'excerpt_original': venue, 'article_text': paragraph}
+        series = [news('part2', '対話', '本展では、多様な表現について考えます。'),
+                  news('part1', '企画', 'この規模で紹介するのは、国内の美術館では初めて。')]
+        row = {'id':'edition', 'title_original':title, 'venue':venue}
+        for prefix in ['【PR】', '【割引】', '【グッズ開封】', '【美術館のグッズ】']:
+            sponsored = news('promo',prefix,'本展では作品300点を展示。')
+            self.assertEqual(ReportIndex([sponsored]).match([row],None,[{'url':sponsored['canonical_url']}])[0],0)
+        add_recommendations({'edition':row}, {}, news=series)
+        rec = row['recommendation']
+        self.assertEqual(len(rec['reports']),1)
+        self.assertEqual(rec['programme_facts'][0]['url'],series[1]['canonical_url'])
+
+    def test_inventory_history_and_parts_are_not_exhibition_size(self):
+        for line in ('今回、401点からなる井田の最重要作《Tantra》を展示する。',
+                     '作家の分身《Tantra》全401点を展示。',
+                     '地震発生当時に展示されていた原画108点とフィギュア類が発見されました。',
+                     '本展では1,000点のうち厳選した作品を展示します。',
+                     '当館は約200点を所蔵しており、本展では新作を展示。',
+                     '本展では原画100点を展示しません。'):
+            with self.subTest(line=line):
+                self.assertNotIn('quantity', self.facts(line))
+        self.assertIn('35 件', self.facts('本展では1000点のうち原画35点を展示。')['quantity']['reason'])
+        for count, points in [('２０',2),('50',4),('100',5),('1,100',5)]:
+            self.assertEqual(self.facts(f'本展では作品約{count}点を展示。')['quantity']['points'],points)
+
+    def test_prefer_museum_quantity_and_deduplicate_signal_by_semantics(self):
+        from backend.exhibition_programme import programme_evidence
+        intros = [{'url':url, 'paragraphs':[f'本展では作品{n}点を展示。', '本展では絵画と資料を6つの章で構成する。']}
+                  for url,n in [('https://museum.example/',50),('https://editor.example/',200)]]
+        facts = programme_evidence(intros)
+        self.assertEqual([f['points'] for f in facts if f['kind']=='quantity'],[4])
+        self.assertEqual(sum(f['kind']=='structure' for f in facts),1)
+        intros[0]['paragraphs'][0]='本展では絵画8点を展示。'
+        self.assertFalse(any(f['kind']=='quantity' for f in programme_evidence(intros)))
+
+    def test_loan_requires_external_lender_and_not_opening_date(self):
+        for text in ('本展では秋水美術館のコレクションから名刀を展示。',
+                     '静岡市美術館で11月28日から原画300点が集結する展覧会。'):
+            self.assertNotIn('loan',self.facts(text,venue='秋水美術館'))
+        self.assertIn('loan',self.facts('本展ではルーヴル美術館のコレクションから50点を展示。',venue='国立新美術館'))
+
+    def test_rare_work_needs_evidence_and_cannot_stack_similar_claims(self):
+        self.assertNotIn('debut',self.facts('画家は初来日後、東京に滞在しました。'))
+        facts=self.facts('本展では原画を初公開。','このたび初来日する《女性の肖像》は傑作です。')
+        self.assertEqual(facts['debut']['points'],10)
+        self.assertIn('初来日', facts['debut']['quote'])
+        self.assertNotIn('debut',self.facts('本展では作品を日本初公開しません。'))
+        self.assertNotIn('return',self.facts('本展は、日本では24年ぶりの大規模個展となります。'))
+
+    def test_more_registered_aliases_collapse_kyoto_and_tessai(self):
+        register = VenueRegister(load_entries(VENUES,'venues'))
+        for name, alias in [('京都文化博物館','京都府京都文化博物館'),('鉄斎美術館','清荒神清澄寺 鉄斎美術館')]:
+            self.assertEqual(register.match({'venue':name})['id'],register.match({'venue':alias})['id'])
+
+    def test_automatic_evidence_order_without_reviewed_exhibition_ids(self):
+        # Compare curatorial evidence on equal venues. No manual review or identifier bonus.
+        examples = {
+            'loan': ('海の絵画美術展', [
+                '本展では、海外美術館のコレクションから「光」をテーマに絵画・彫刻・工芸・写真など約110点を紹介する。',
+                '《浜辺》は23年ぶりに来日。']),
+            'research': ('近代の表現美術展', [
+                '本展では監督をゲストキュレーターに迎える。',
+                '本展では映像と絵画を組み合わせ、地域をまたぐ多様な作品や資料約200点を6つの章で構成して紹介します。',
+                'この規模で紹介するのは、国内の美術館では初めて。']),
+            'trio': ('原画の表現三人展', [
+                '本展は国立の美術館で開催される初の大規模な原画展です。',
+                '本展では、作品や史料をもとに表現の歴史と現代がどのようにつながるのかを紹介します。',
+                '出品作家：鈴村春美、芳川敦史、安田正史']),
+        }
+        rows, intros, news = {}, {}, []
+        for key, (title, paragraphs) in examples.items():
+            url = 'https://museum.example/'+key
+            rows[key] = {'id':key, 'venue':'東京試験美術館', 'title_original':title,
+                         'evidence':[{'url':url,'source':'museum','official':True}]}
+            intros[key] = {'url':url, 'source':'museum', 'status':'introduction', 'paragraphs':paragraphs}
+            for n in range(1 if key=='trio' else 2):
+                news.append({'canonical_url':f'https://editor{n}.example/{key}',
+                             'title_original':title+' 東京試験美術館にて開幕'})
+        add_recommendations(rows, {}, introductions=intros, news=news,
+                            venues=[{'id':'v','name':'東京試験美術館','tier':'S'}],
+                            artists=[{'name':'鈴村春美','qid':'Q111','sitelinks':18}])
+        scores = {key:row['recommendation']['importance_score'] for key,row in rows.items()}
+        self.assertGreater(scores['loan'], scores['research'])
+        self.assertGreater(scores['research'], scores['trio'])
+        self.assertEqual(rows['trio']['recommendation']['importance_assessment'][2]['points'], 11.2)
+
+    def test_rarity_budget_and_exhibited_programme_points_are_auditable(self):
+        from backend.exhibition_priority import capped_facts
+        facts = capped_facts([{'kind':kind,'points':p} for kind,p in
+                              [('debut',10),('commission',6),('access',8),('return',8),
+                               ('loan',7),('scope',8),('structure',6)]])
+        self.assertEqual(sum(f['points'] for f in facts),40)
+        self.assertEqual(sum(f['points'] for f in facts if f['kind'] in
+                             ('debut','commission','access','return')),20)

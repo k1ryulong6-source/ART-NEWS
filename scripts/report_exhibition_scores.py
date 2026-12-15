@@ -15,7 +15,10 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.exhibition_assets import public_items
 from backend.exhibition_details import read_details
-from backend.exhibition_priority import collection, edition_window, named_collection
+from backend.exhibition_priority import (
+    add_recommendations, collection, edition_window, named_collection, recommendation_group,
+)
+from backend.exhibition_programme import RARITY
 from backend.exhibition_signals import VENUES, VenueRegister, edition_titles, load_entries, title_contains
 from backend.exhibitions import read_catalog
 from backend.snapshot_files import read_snapshot
@@ -26,10 +29,42 @@ ARTIST_AUDIT_SEED = 117
 STATUS = {'cancelled','postponed','needs_confirmation','tentative'}
 
 
-def reports(day, directory):
+def comparison(active, items, snapshot, details, directory):
+    """Replay scoring without reviewed facts or overrides. Do not mutate production rows."""
+    rows = {key: {k: v for k, v in row.items() if k not in
+                  ('recommendation', 'duplicate_group', 'related_sources')} for key, row in items.items()}
+    add_recommendations(rows, policy={}, introductions=details['entries'],
+                        news=snapshot['content'], sources=snapshot['sources'])
+    auto_counts, trial_counts = Counter(), Counter()
+    changed = 0
+    with (directory / 'exhibition-comparison.csv').open('w', encoding='utf-8', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        writer.writerow(['id','展名','场馆','总分','分组','自动分','自动分组','试算场馆','试算策展','试算稀缺性',
+                         '艺术家','独立报道','五项试算分','五项试算分组','自动事实与出处'])
+        for row in active:
+            rec = row['recommendation']
+            auto = rows[row['id']]['recommendation']
+            level = auto['venue_tier']
+            _, p, a, m = [axis['points'] for axis in auto['importance_assessment']]
+            v = {'S':20, 'A':15, 'B':9, 'C':5, 'D':2}.get(level, 0)
+            rarity = sum(f['points'] for f in auto['programme_facts'] if f.get('kind') in RARITY)
+            curation = min(25, p - rarity)
+            score = round(v + curation + rarity + a + m, 2)
+            group = recommendation_group(level, score, auto['is_collection'])
+            auto_counts[auto['group']] += 1
+            trial_counts[group] += 1
+            changed += rec['group'] != auto['group']
+            writer.writerow([row['id'],row['title_original'],row.get('venue'),rec['importance_score'],rec['group'],
+                             auto['importance_score'],auto['group'],v,curation,rarity,a,m,score,group,
+                             json.dumps(auto['programme_facts'], ensure_ascii=False, separators=(',',':'))])
+    return {'automatic': dict(auto_counts), 'changed_groups': changed, 'five_axis_trial': dict(trial_counts)}
+
+
+def reports(day, directory, *, compare=False):
     catalogue = read_catalog()
     snapshot = read_snapshot(ROOT/'data/live.json')
-    items = public_items(catalogue,snapshot['events'],details=read_details(),news=snapshot['content'],
+    details = read_details()
+    items = public_items(catalogue,snapshot['events'],details=details,news=snapshot['content'],
                          sources=snapshot['sources'])
     register = VenueRegister(load_entries(VENUES,'venues'), items.values())
     unmatched = defaultdict(list)
@@ -62,6 +97,8 @@ def reports(day, directory):
                              rec['importance_score'],'是' if rec['provisional'] else '否',len(rec['reports']),
                              rec['group'], ' / '.join(rec['artists'])])
             counters[rec['group']] += 1
+            counters['provisional'] += int(rec['provisional'])
+            counters['specific_facts'] += int(any(f.get('kind') != 'description' for f in rec['programme_facts']))
             counters['artist_auto'] += a > 0
             counters['artist_' + rec['artist_status']] += 1
             counters['report_auto'] += m > 0
@@ -94,7 +131,9 @@ def reports(day, directory):
     for status in ('matched', 'no_wikidata'):
         pool = sorted(credits[status], key=lambda credit: (credit['id'],credit['name']))
         sample[status] = rng.sample(pool, min(30, len(pool)))
+    extra = {'comparison': comparison(active, items, snapshot, details, directory)} if compare else {}
     return items, {
+        **extra,
         'as_of_tokyo':day,'catalogue_generated_at':catalogue['generated_at'],'snapshot_at':snapshot['snapshot_at'],
         'japan_active_before_dedup_and_events':len(live),'japan_active_rankable':len(active),
         'related_events_excluded':sum(bool(row.get('related_event')) for row in live),
@@ -112,6 +151,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--as-of',type=date.fromisoformat,default=datetime.now(ZoneInfo('Asia/Tokyo')).date())
     parser.add_argument('--output',type=Path,default=ROOT/'reports')
+    parser.add_argument('--compare', action='store_true', help='Also replay automatic facts and trial weights')
     args = parser.parse_args()
-    _, summary = reports(args.as_of.isoformat(),args.output)
+    _, summary = reports(args.as_of.isoformat(),args.output,compare=args.compare)
     print(json.dumps(summary,ensure_ascii=False,indent=2))

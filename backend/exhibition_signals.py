@@ -30,7 +30,13 @@ GIVEAWAY = re.compile(
     r'\b(?:ticket giveaway|win (?:free )?tickets)\b', re.I,
 )
 ART_IT_LISTING = re.compile(r'\s[@＠]\s*|[@＠]\s|/admin_(?:ed_pics|expht)/')
+PROMOTION = re.compile(
+    r'[【\[](?:PR|広告|タイアップ|割引|グッズ開封|美術館のグッズ|クーポン)[】\]]|'
+    r'(?:公式グッズ|おすすめグッズ|グッズ紹介|割引クーポン)|\bsponsored\b', re.I,
+)
 COMPILATION = re.compile(
+    r'(?:(?:美術|写真|企画)展|展覧会|アートイベント)\s*\d+\s*選|'
+    r'(?:展覧会|美術展)(?:まとめ|特集|ガイド|カレンダー)|'
     r'(?:に開幕した|今週|今月|今秋|今冬|注目の|おすすめ|見逃せない|これから|開催中の|開催予定の)'
     r'[^。！？]{0,20}(?:美術展|展覧会|ギャラリー)|(?:美術展|展覧会)[・とや、\s]*(?:展覧会)?\s*\d+|'
     r'\b(?:[0-9]+ (?:art |museum )?exhibitions|exhibitions to see|exhibition roundup)\b', re.I,
@@ -250,7 +256,8 @@ class ReportIndex:
             host = identity_url(url)[0]
             titles = [value for value in (head, record.get('title_zh'), record.get('editorial_title_zh'),
                                           record.get('translated_title_zh'), record.get('title_en')) if value]
-            if (any(GIVEAWAY.search(unicodedata.normalize('NFKC', title)) for title in titles)
+            if (any(pattern.search(unicodedata.normalize('NFKC', title)) for title in titles
+                    for pattern in (GIVEAWAY, PROMOTION))
                     or (host == 'art-it.asia' and (ART_IT_LISTING.search(head) or ART_IT_LISTING.search(url)))):
                 continue
             headlines = [normalized(title) for title in titles]
@@ -263,7 +270,9 @@ class ReportIndex:
                                   (local.get('publisher_country') not in (None, '', 'JP') or
                                    (not local.get('publisher_country') and record.get('language') not in (None, '', 'ja')))),
                 'headlines': headlines, 'lead': lead,
-                'compilation': bool(COMPILATION.search(head)), 'day': (record.get('published_at') or '')[:10],
+                'compilation': any(COMPILATION.search(unicodedata.normalize('NFKC', t)) for t in titles)
+                               or text.count('会期：') >= 2,
+                'day': (record.get('published_at') or '')[:10],
                 'paragraphs': [head, excerpt[:420], text[:3200]],
                 'copy_key': normalized(text[:320]) if len(text) >= 260 else '',
             }
@@ -292,8 +301,7 @@ class ReportIndex:
                 tokens = (key[i:i+4] for i in (0, (len(key)-4)//2, len(key)-4))
                 lists = [self.by_token.get(token, ()) for token in tokens]
                 candidates.update(min(lists, key=len))
-        seen, copy_keys = set(), set()
-        picked = []
+        by_editor, copy_keys = {}, set()
         start, end = row.get('start_date') or '', row.get('end_date') or ''
         earliest = (date.fromisoformat(start) - timedelta(days=180)).isoformat() if re.fullmatch(r'\d{4}-\d{2}-\d{2}',start) else ''
         for index in sorted(candidates, key=lambda i: (i not in direct, not self.rows[i]['international'], i)):
@@ -302,19 +310,26 @@ class ReportIndex:
             named = any(key in headline for key in keys for headline in item['headlines'])
             if item['compilation'] and not named:
                 continue
+            # A recurring series may reuse an editorial URL across editions.
+            if day and ((end and day > end) or (earliest and day < earliest)):
+                continue
             if index not in direct:
-                # An earlier edition of a recurring show can have the same name.
-                if day and ((end and day > end) or (earliest and day < earliest)):
-                    continue
                 if not any(name in item['lead'] for name in venues):
                     continue
                 if not named:
                     continue
-            if item['editor'] in seen or (item['copy_key'] and item['copy_key'] in copy_keys):
+            if item['copy_key'] and item['copy_key'] in copy_keys:
                 continue
-            seen.add(item['editor'])
             if item['copy_key']:
                 copy_keys.add(item['copy_key'])
-            picked.append(item)
+            # One vote per publisher. Keep other dedicated articles (e.g.
+            # an earlier interview in a series) as separate, traceable facts.
+            dedicated = named and not item['compilation']
+            entry = by_editor.setdefault(item['editor'], {
+                **item, 'paragraphs': item['paragraphs'] if dedicated else [], 'additional': [],
+            })
+            if dedicated and entry['url'] != item['url']:
+                entry['additional'].append(item)
+        picked = list(by_editor.values())
         points = (0, 5, 9, 12)[min(3, len(picked))] + 3 * any(i['international'] for i in picked)
         return points, picked

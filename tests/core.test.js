@@ -264,3 +264,18 @@ test('static rows without bodies keep readiness, preview and search until the bo
   assert.equal(C.articleBlocks(row, true)[0].text, '正文');
   assert.ok(C.matches(row, { query: '正文' }));
 });
+
+test('list freshness decays separately from translation priority and tolerates bad due zones', () => {
+  const recent = {id:'a',title_original:'News',published_at:new Date(Date.now()-3600000).toISOString()};
+  const older = {id:'b',title_original:'Old',published_at:new Date(Date.now()-30*86400000).toISOString()};
+  const previous=global.CULTURE_BOOTSTRAP;
+  global.CULTURE_BOOTSTRAP={preferences:prefs, priorities:{
+    a:{priority:'P2',source_title:'News',due:{date:'2026-09-01',timezone:'Bad/Zone'}},
+    b:{priority:'P0',source_title:'Old',frontpage_editorial:{category:'major'}}
+  }};
+  try {
+    assert.equal([older,recent].sort(C.priorityCompare)[0],recent);
+    assert.ok(C.priorityCompare({...older,published_at:recent.published_at},recent)<0);
+    assert.equal(C.priorityRank(older),0);
+  } finally { global.CULTURE_BOOTSTRAP=previous; }
+});

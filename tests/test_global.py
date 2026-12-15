@@ -70,3 +70,33 @@ class GlobalChecks(unittest.TestCase):
             self.assertEqual(len(asyncio.run(route(mode='live',country='JP',language='es'))),0)
             self.assertEqual(Preferences(reading_timezone='America/New_York').safe_dict()['news_scope'],'global')
             with self.assertRaises(ValueError): Preferences(reading_timezone='invalid/timezone').safe_dict()
+
+
+class TateChecks(unittest.TestCase):
+    def test_current_cards_only_consult_same_venue_unique_exhibitions(self):
+        def card(path,label='Exhibitions'):
+            return f'<a href="{path}"><p class="event-card-text__label">{label}</p><h2 class="event-card-text__title">Ana</h2><div class="event-info">Tate Modern</div><div class="event-info">Until 17 Jan 2027</div></a>'
+        prefix='/whats-on/tate-modern/ana'
+        page=card(prefix)*2+card(prefix+'/relaxed-hours')+card('https://other.invalid'+prefix)+card(prefix+'2','Talks')
+        calls=[]
+        def detail(url):
+            calls.append(url)
+            return '<p class="content-block--dates__item">14 July 2026 – 17 January 2027</p>'
+        source={**SOURCE,'feed_url':'https://example.invalid/whats-on/tate-modern','adapter':'tate_exhibitions'}
+        rows,events,_=tate_records(source,page,fetcher=detail)
+        self.assertEqual(calls,['https://example.invalid'+prefix])
+        self.assertEqual([(x['start_date'],x['end_date']) for x in events],[('2026-07-14','2027-01-17')])
+        with self.assertRaises(ValueError):
+            tate_records(source,page,fetcher=lambda _: '<p>Until 17 Jan 2027</p>')
+
+    def test_tate_press_reconciliation_detects_omitted_card_without_inventing_hour(self):
+        from backend.ingestion import tate_press_records
+        from backend.coverage import audit_sources
+        source={**SOURCE,'id':'tate-press','feed_url':'https://example.invalid/press/press-releases','adapter':'tate_press'}
+        html=('<div class="card-content__inner"><h2 class="card__title"><a href="/press/press-releases/a">Prize</a></h2>'
+              '<span class="card__when--date">1 Dec 2026</span></div><a href="/press/press-releases/b">Exhibition</a>')
+        rows,_,_=tate_press_records(source,html)
+        self.assertIsNone(rows[0]['published_at'])
+        check=audit_sources({'content':rows},{'sources':[source]},lambda _:html)['sources'][0]
+        self.assertEqual((check['eligible'],check['in_inventory']),(2,1))
+        self.assertEqual(check['missing'][0]['title_original'],'Exhibition')

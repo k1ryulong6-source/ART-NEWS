@@ -29,3 +29,17 @@ def stage_health(rows, instant=None):
               'queue_warning': 'latest_entry_cancelled' if latest and latest.get('conclusion') == 'cancelled' else None,
               'status': 'failed' if failed else 'running' if active else 'stale' if stale else 'healthy'}
     return result, ':failed' if failed else ':no_recent_success' if stale and not active else None
+
+
+def collection_overdue(rows, instant=None):
+    """Recover a missed schedule, not a failed collection or an active run."""
+    if not rows or any(row.get('status') != 'completed' for row in rows):
+        return False
+    latest = rows[0]
+    if latest.get('conclusion') != 'success':
+        return False
+    try:
+        updated = datetime.fromisoformat(latest['updated_at'].replace('Z', '+00:00'))
+        return ((instant or datetime.now(timezone.utc)) - updated).total_seconds() > 6 * 3600
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False

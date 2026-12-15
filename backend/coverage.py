@@ -58,12 +58,38 @@ def reconcile_rss(snapshot, source, payload):
             'newest_publication': timestamps[-1] if timestamps else None}
 
 
+def reconcile_press(snapshot, source, payload):
+    """Check the official press links, independent of the ingestion card layout."""
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+    from .ingestion import canonical_url, stable_id
+    links = {}
+    for anchor in BeautifulSoup(payload, 'html.parser').select('a[href^="/press/press-releases/"]'):
+        url = canonical_url(urljoin(source['feed_url'], anchor['href']))
+        title = anchor.get('aria-label') or anchor.get_text(' ', strip=True)
+        if title or url not in links:
+            links[url] = title or url
+    if not links:
+        raise ValueError('press_links_missing')
+    inventory = {row['id'] for row in snapshot.get('content', [])}
+    missing = [dict(id=stable_id(url), source_id=source['id'], channel=source['channels'][0],
+                    title_original=title, url=url, published_at=None)
+               for url, title in links.items() if stable_id(url) not in inventory]
+    return dict(scope='observed_press_index_only', status='checked', observed=len(links),
+                eligible=len(links), eligible_ids=[stable_id(url) for url in links],
+                in_inventory=len(links)-len(missing), missing=missing, excluded=[],
+                oldest_publication=None, newest_publication=None)
+
+
 def audit_sources(snapshot, config, fetcher, previous=None):
     previous_checks = {s['source_id']: s for s in (previous or {}).get('sources', [])}
     def check(source):
         result = {'source_id': source['id'], 'name': source['name'], 'checked_at': now(),
                   'reference_url': source.get('feed_url') or source['homepage_url']}
-        if source.get('adapter') != 'rss':
+        press = source.get('adapter') == 'tate_press'
+        scope = 'observed_press_index_only' if press else 'observed_rss_only'
+        reconcile = reconcile_press if press else reconcile_rss
+        if not press and source.get('adapter') != 'rss':
             result.update(status='scope_not_independently_checked', scope='configured_calendar_pages',
                           observed=None, eligible=None, in_inventory=None, missing=None,
                           note='只读取配置页面；全站、整个影展和全年展览完整性未核验。')
@@ -72,19 +98,19 @@ def audit_sources(snapshot, config, fetcher, previous=None):
             feeds = []
             for page in source.get('pages') or [{'url': source['feed_url']}]:
                 try:
-                    check = reconcile_rss(snapshot, {**source, **page}, fetcher(page['url']))
+                    check = reconcile(snapshot, {**source, **page}, fetcher(page['url']))
                     feeds.append({**check, 'reference_url': page['url']})
                 except Exception as exc:
                     feeds.append({'status': 'failed', 'reference_url': page['url'],
                                   'error': type(exc).__name__ + (f' HTTP {exc.code}' if isinstance(exc, HTTPError) else '')})
             good = [feed for feed in feeds if feed['status'] == 'checked']
             if not good:
-                result.update(status='failed', scope='observed_rss_only', observed=None, eligible=None,
+                result.update(status='failed', scope=scope, observed=None, eligible=None,
                               in_inventory=None, missing=None, feeds=feeds, error=feeds[0].get('error'))
                 return result
             ids = list(dict.fromkeys(identifier for feed in good for identifier in feed['eligible_ids']))
             missing = {row['id']: row for feed in good for row in feed['missing']}
-            result.update(status='checked' if len(good) == len(feeds) else 'partial', scope='observed_rss_only',
+            result.update(status='checked' if len(good) == len(feeds) else 'partial', scope=scope,
                           observed=sum(feed['observed'] for feed in good), eligible=len(ids), eligible_ids=ids,
                           in_inventory=len(ids) - len(missing), missing=list(missing.values()),
                           excluded=[row for feed in good for row in feed['excluded']], feeds=feeds,
@@ -96,7 +122,7 @@ def audit_sources(snapshot, config, fetcher, previous=None):
             result['overlap_with_previous'] = len(old_ids & new_ids) if old_ids else None
             result['continuity'] = 'possible_rollover_gap' if old_ids and new_ids and not old_ids & new_ids else 'overlap_observed' if old_ids else 'first_observation'
         except Exception as exc:
-            result.update(status='failed', scope='observed_rss_only', observed=None, eligible=None,
+            result.update(status='failed', scope=scope, observed=None, eligible=None,
                           in_inventory=None, missing=None,
                           error=type(exc).__name__ + (f' HTTP {exc.code}' if isinstance(exc, HTTPError) else ''))
         return result

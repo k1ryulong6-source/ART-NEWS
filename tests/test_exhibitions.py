@@ -828,3 +828,76 @@ class ProgrammeAttributionTests(unittest.TestCase):
         self.assertEqual(sum(f['points'] for f in facts),40)
         self.assertEqual(sum(f['points'] for f in facts if f['kind'] in
                              ('debut','commission','access','return')),20)
+
+    def test_dated_foreign_credits_are_not_split_at_katakana_middle_dot(self):
+        index = ArtistIndex([
+            {'qid':'Q1','name':'ウィリアム','sitelinks':50},
+            {'qid':'Q2','name':'ウィリアム・モリス','sitelinks':78,'life_years':[1834,1896]},
+            {'qid':'Q3','name':'J.M.W. ターナー','sitelinks':87,'life_years':[1775,1851]},
+        ])
+        rows = [{'title_original':'ウィリアム・モリスからデザインへ'}]
+        for body in ([], ['ウィリアム・モリス（1877～1963）']):
+            self.assertEqual(index.score(rows, [], body)[0], 0)
+        self.assertEqual(index.score(rows, [], ['ウィリアム・モリス（1834～1896）'])[1][0]['qid'], 'Q2')
+        self.assertEqual(index.score([{'title_original':'ターナー展'}],
+                                     ['画家J.M.W. ターナー（1775～1851）。'])[1][0]['qid'], 'Q3')
+
+    def test_dated_bio_must_be_named_in_the_headline(self):
+        index = ArtistIndex([{'name':'トーベ・ヤンソン','qid':'Q1','sitelinks':60},
+                             {'name':'平井亨季','lookup_status':'no_wikidata'}])
+        body = ['トーベ・ヤンソン（1914～2001）。平井亨季（1996年生まれ）。']
+        self.assertEqual(index.score([{'title_original':'トーベとムーミン展'}], [], body)[0],20)
+        self.assertEqual(index.score([{'title_original':'もつれる風景 平井亨季'}], [], body)[0],3)
+        self.assertEqual(index.score([{'title_original':'北欧の絵本展'}], [], body)[0],0)
+
+    def test_explicit_group_credits_over_informal_mentions(self):
+        index = ArtistIndex([{'name':name,'qid':'Q'+str(i+1),'sitelinks':45}
+                             for i,name in enumerate(('パブロ・ピカソ','ジュアン・ミロ','ミケル・バルセロ','谷川俊太郎'))])
+        for title, text, count in [
+            ('ピカソ・ミロ・バルセロの陶芸','本展はパブロ・ピカソ、ジュアン・ミロ、ミケル・バルセロの作品を中心に構成。',3),
+            ('ことばと絵','本展では2人のアーティスト――パブロ・ピカソ、谷川俊太郎――による作品を紹介。',2),
+        ]:
+            score, people, status=index.score([{'title_original':title}],[],[text])
+            self.assertEqual((score,len(people),status),(16,count,'matched'))
+
+    def test_teams_places_and_section_names_do_not_credit_an_individual(self):
+        for title in ('CAT（アート・チーム）','Galaxy','チャンネル','思考','代表作','呉越国','びっくり構図','茶道具色々'):
+            index = ArtistIndex([{'name':title.split('（')[0],'qid':'Q1','sitelinks':88}])
+            self.assertEqual(index.score([{'title_original':title+' 「作品」'}],[])[0],0, title)
+
+    def test_exhibit_count_excludes_career_output_and_other_events(self):
+        self.assertNotIn('quantity',self.facts('展示では約400点のデザインを手がけた画家が紹介される。'))
+        self.assertNotIn('quantity',self.facts('本展では新作を公開。','関連イベント','作品300点を展示。'))
+        facts=self.facts('本展では油彩、素描、版画など約100点の作品により、創作の軌跡をたどります。')
+        self.assertEqual(facts['quantity']['points'],5)
+        self.assertNotIn('structure',self.facts('本展では油彩、素描、版画を展示。'))
+        self.assertIn('structure',self.facts('本展では油彩、素描、版画を展示し、画業の全貌に迫る。'))
+
+    def test_external_lender_curator_and_same_claim(self):
+        self.assertNotIn('loan', self.facts('本展は雪美術館所蔵の名品を精選。',venue='雪美術館'))
+        self.assertIn('loan', self.facts('本展は東京富士美術館所蔵の名品を精選。',venue='雪美術館'))
+        text = '本展では、美術史家松田氏の監修のもと、秋水美術館の所蔵作品を中心に展示。'
+        self.assertTrue({'loan','collaboration'} <= self.facts(text,venue='雪美術館').keys())
+        text = '本展では、秋水美術館の協力を得て秋水美術館の所蔵作品を中心に展示。'
+        self.assertNotIn('collaboration',self.facts(text,venue='雪美術館'))
+
+    def test_new_works_and_archives_require_current_show_evidence(self):
+        self.assertIn('key_work',self.facts('本展では連作の全点を公開。'))
+        self.assertNotIn('key_work',self.facts('前回の展示で代表作《空》を公開。'))
+        self.assertIn('research',self.facts('本展では資料を活用して演出術を分析。'))
+        self.assertIn('commission',self.facts('本展ではレジデンスを経て、その成果をもとに新作を発表。'))
+        self.assertIsNotNone(related_event({},[{'title':'上映イベント 「フィルム」'}]))
+        self.assertTrue(collection({'title_original':'コレクションハイライト'}))
+
+    def test_review_can_only_gain_a_distinct_first_retrospective(self):
+        from backend.exhibition_priority import edition_facts
+        intro={'url':'https://museum.example/x','paragraphs':['画家の日本初回顧展を開催する。']}
+        for quote,n in [('本展は油彩の展示。',2),('本展は国内初の回顧展。',1)]:
+            review={'facts':[{'points':12,'quote':quote,'url':intro['url']}]}
+            self.assertEqual(len(edition_facts([intro],[],review)),n)
+
+    def test_featured_work_and_archival_method_are_not_just_a_caption(self):
+        self.assertIn('key_work',self.facts('画家《朝》をはじめ、同時代の作品をとおして風景を紹介。'))
+        self.assertNotIn('key_work',self.facts('画家《朝》をはじめ、展示室の作品を撮影した。'))
+        self.assertIn('research',self.facts('本展は映画の編集手法を展示空間へ展開し、写真や資料を組み合わせて紹介する。'))
+        self.assertNotIn('description',self.facts('人気の展示を一目見ようと、友人とともに週末の美術館まで足を運んでみました。'))

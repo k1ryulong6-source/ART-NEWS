@@ -47,6 +47,7 @@ def candidate_names(catalogue, details, events=()):
         names, _ = exhibition_artist_candidates(
             [row], paragraphs, [p for intro in public for p in intro['paragraphs']],
         )
+        public_text = [display_text(p) for intro in public for p in intro['paragraphs'][:6]]
         for name, strong in names:
             key = artist_key(name)
             display, forms, previously_strong = result.get(key, (name, set(), False))
@@ -54,8 +55,10 @@ def candidate_names(catalogue, details, events=()):
             forms.update((name, name.translate(VARIANTS)))
             if not name.isascii():
                 forms.add(name.replace(' ', '').translate(VARIANTS))
-                credit = re.compile(re.escape(name) + r'\s*\(([^()/]{3,60}?)\s*(?:[/,]\s*)?\d{4}\s*[-~–—]')
-                for paragraph in paragraphs[:6]:
+                credit = re.compile(r'(?<![ァ-ヺー・=])' + re.escape(name) + r'\s*\(([^()/]{3,60}?)\s*(?:[/,]\s*)?\d{4}\s*[-~–—]')
+                # A full paired spelling with dates in a dedicated public
+                # introduction is also evidence for the same person.
+                for paragraph in paragraphs[:6] + public_text[:6]:
                     match = credit.search(paragraph)
                     if match and (alias := name_candidate(match[1].strip())) and alias.isascii():
                         forms.add(alias)
@@ -164,6 +167,8 @@ def refresh(path):
             previous = archived.get(key, {})
             if previous.get('qid') == entry['qid'] and previous.get('credit_url'):
                 record.update(verified_name=previous['verified_name'], credit_url=previous['credit_url'])
+            if previous.get('qid') == entry['qid'] and previous.get('life_years'):
+                record['life_years'] = previous['life_years']
             entries.append(record)
         elif entry and (entry.get('lookup_status') == 'ambiguous' or strong and entry.get('lookup_status') == 'no_wikidata'):
             entries.append({'name': name, 'lookup_status': entry['lookup_status']})

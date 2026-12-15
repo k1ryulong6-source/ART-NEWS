@@ -15,7 +15,7 @@ RETROSPECTIVE = re.compile(r'回顧展|\bretrospective\b', re.I)
 NAMED_COLLECTION = re.compile(r'^(?:MOMAT|MOT)\s*コレクション(?:[\s:「」・]|$)', re.I)
 REGULAR_COLLECTION = re.compile(
     r'常設(?:展|展示)|(?:所蔵(?:品|作品)|館蔵品|収蔵品)(?:展|展示)|'
-    r'コレクション(?:展|展示|ルーム|ギャラリー|選|ing)|'
+    r'コレクション(?:展|展示|ハイライト|ルーム|ギャラリー|選|ing)|'
     r'^(?:(?:MOMAT|MOT|TOP)\s*)?コレクション(?:[\s:ⅠⅡⅢIV0-9「]|$)|'
     r'(?:第\s*)?(?:[0-9]+|[IVX]+|[一二三四五六七八九十]+)\s*期(?:\b|[：:・、\s]|$)|'
     r'^特集(?:展示|陳列|[\s:「『]|$)|毎月\s*\d{1,2}(?:日|のつく日)', re.I)
@@ -28,7 +28,7 @@ AXES = [('场馆分量', 25), ('展览事实', 40), ('艺术家分量', 20), ('�
 
 EVENT_LABELS = {'講座': '讲座', '連続講座': '讲座', '講演会': '讲座', 'トークイベント': '讲座',
                 'ワークショップ': '工作坊', 'シンポジウム': '座谈会', 'ギャラリートーク': '讲座',
-                'アーティストトーク': '讲座', 'ナイトイベント': '夜间活动', '朗読会': '朗读会', '講演': '讲座', '講演と対談': '讲座', '上映会': '放映',
+                'アーティストトーク': '讲座', 'ナイトイベント': '夜间活动', '朗読会': '朗读会', '講演': '讲座', '講演と対談': '讲座', '上映会': '放映', '上映イベント': '放映',
                 'ナイトツアー': '夜间活动'}
 EVENT_TITLE = re.compile(r'^(?:連動|関連|記念|公開)?(?:第\d+回[\s:：]*)?(' + '|'.join(EVENT_LABELS) + r'|workshop|talk|lecture)(?:[\s:：「『【(]|$)', re.I)
 EXHIBITION_TITLE = re.compile(r'展示|展覧会|企画展|特別展|個展|回顧展|作品展|美術展')
@@ -161,12 +161,16 @@ def edition_facts(intros, members, review):
     if not review:
         return automatic
     # Do not add the same claim twice. Only augment historical reviews with
-    # separate, newly documented object debuts or restricted access.
+    # separate, newly documented debuts, including national first retrospectives.
     reviewed = review['facts']
     covered = {fact.get('kind') for fact in reviewed}
     covered.update(f['kind'] for f in programme_evidence(
         [{'url': fact['url'], 'paragraphs': [fact['quote']]} for fact in reviewed]))
-    return reviewed + [fact for fact in automatic if fact.get('kind') in {'debut', 'access'} - covered
+    new_kinds = {'debut', 'access'}
+    if not any(re.search(r'初|ぶり|回顧', fact['quote']) for fact in reviewed):
+        if any(f['kind'] == 'return' and re.search(r'日本(?:で|では|の)?初(?:の)?回顧展', f['quote']) for f in automatic):
+            new_kinds.add('return')
+    return reviewed + [fact for fact in automatic if fact.get('kind') in new_kinds - covered
                        and not any(fact['quote'] in old['quote'] or old['quote'] in fact['quote'] for old in reviewed)]
 
 

@@ -134,7 +134,8 @@ def write_exhibition_files(directory, catalogue, details, snapshot):
                          news=snapshot.get('content', ()), sources=snapshot.get('sources', ()))
     fill_detail_images(items, details)
     index = directory / 'catalogue.json'
-    index.write_text(json.dumps(compact_list(catalogue, items), ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    listing = compact_list(catalogue, items)
+    index.write_text(json.dumps(listing, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     digest = sha256(index.read_bytes())
     readers = directory / 'items'
     readers.mkdir(exist_ok=True)
@@ -148,4 +149,4 @@ def write_exhibition_files(directory, catalogue, details, snapshot):
             path.unlink()
     revision = {'catalogue': catalogue['generated_at'], 'details': details['generated_at'], 'snapshot': snapshot.get('snapshot_at')}
     digest.update(json.dumps(revision).encode())
-    return digest.hexdigest()[:12], list(items.values())
+    return digest.hexdigest()[:12], list(items.values()), listing['venues']

@@ -66,8 +66,10 @@ def build():
     bundle['calendar_event_sources'] = {event_id: sorted(sources) for event_id, sources in event_sources.items()}
     exhibition_catalog = read_catalog()
     exhibition_details = read_details()
-    exhibition_revision, exhibition_items = write_exhibition_files(output / 'exhibitions', exhibition_catalog, exhibition_details, bundle.get('live', {}))
-    bundle['japan_exhibitions'] = {**exhibition_catalog, 'items': exhibition_items, 'includes_legacy_events': True}
+    exhibition_revision, exhibition_items, venue_directory = write_exhibition_files(
+        output / 'exhibitions', exhibition_catalog, exhibition_details, bundle.get('live', {}))
+    bundle['japan_exhibitions'] = {**exhibition_catalog, 'items': exhibition_items,
+                                   'venues': venue_directory, 'includes_legacy_events': True}
     bundle['exhibition_details'] = exhibition_details
     bundle['exhibition_store'] = 'exhibitions/catalogue.json?v=' + exhibition_revision
     bundle['exhibition_revision'] = exhibition_revision

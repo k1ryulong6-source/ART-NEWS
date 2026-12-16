@@ -913,3 +913,70 @@ html.cover-open :is(.film-edge,.film-edge span,.brand .wordmark){animation-play-
 @media (max-width: 360px) {
   .calendar-entry.has-poster { grid-template-columns: 73px minmax(0,1fr); }
 }
+
+/* 展览与场馆共用报头、纸色、分隔线和检索。 */
+.exhibition-personal [data-ex-personal="venues"], .venue-follow[aria-pressed="true"],
+.venue-page .tab.active, .venue-index-head select { color: var(--accent); }
+.exhibition-place .venue-follow, .exhibition-gallery-list .venue-follow {
+  margin-inline-start: 7px; padding: 0; color: var(--accent); font: 600 12px var(--sans);
+}
+.exhibition-card .exhibition-place { color: var(--ink); font-size: 13px; }
+.exhibition-dates { font-variant-numeric: tabular-nums; }
+.exhibition-page .exhibition-section-head { align-items: baseline; }
+.exhibition-page .exhibition-section-head h2, .venue-index-head h2 { font: 800 18px/1.4 var(--sans); }
+.venue-toolbar, .venue-index-head, .venue-mast {
+  display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap;
+  gap: 0 14px; border-bottom: var(--rule); padding: 9px 0; font: 500 14px/1.5 var(--sans);
+}
+.venue-index-head, .venue-mast { margin-top: 12px; }
+.venue-index-head select {
+  font: inherit; border: 0; background: transparent; margin-inline-start: 8px; min-height: 32px;
+}
+.venue-mast h2 { font: 800 24px/1.35 var(--sans); overflow-wrap:anywhere; }
+.venue-page .exhibition-section { margin-top:18px; }
+.venue-index {
+  list-style:none; margin:0 0 14px; padding:0; display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 36px;
+}
+.venue-index li { display:flex; align-items:center; justify-content:space-between; gap:14px; border-bottom:var(--rule); }
+.venue-index .venue-name { flex:1; min-width:0; overflow-wrap:anywhere; text-align:left; padding:14px 0; font:700 17px/1.42 var(--sans); }
+.venue-name small { display:block; margin-top:4px; color:var(--muted); font:500 12px/1.5 var(--sans); }
+.venue-index .venue-follow, .venue-mast .venue-follow { min-height:42px; font:600 14px var(--sans); color:var(--accent); }
+.venue-index .venue-follow[aria-pressed="true"] { color:var(--muted); }
+.venue-more { display:block; margin:0 auto; padding:10px; }
+.venue-local { padding-block:18px; }
+@media (min-width:1101px) {
+  .exhibition-list { --exhibition-art-height: clamp(235px,23vw,310px); }
+  .exhibition-list .exhibition-card h3 { font:800 21px/1.38 var(--sans); }
+}
+@media (max-width:860px) {
+  .exhibition-controls { grid-template-columns:minmax(0,1fr) auto; gap: 0 6px; }
+  .exhibition-stage-tabs { grid-column:1 / -1; }
+  .exhibition-personal { grid-column:2; gap:10px; }
+  .venue-index { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:700px) {
+  .exhibition-controls { padding:3px 0; margin-bottom:4px; }
+  .exhibition-controls .tabs { font-size:14px; }
+  .exhibition-personal, .exhibition-deadline-jump { font-size:12px; }
+  .exhibition-card:has(> .exhibition-art:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(0,43%); }
+  .exhibition-card-image img { max-height:232px; }
+  .exhibition-card .venue-follow { min-height:29px; }
+  .venue-toolbar { padding:3px 0; }
+  .venue-toolbar .tabs { width:100%; flex-wrap:nowrap; justify-content:space-between; font-size:13px; }
+  .venue-toolbar .tab { padding:8px 5px; border:0; }
+  .venue-toolbar .tab:first-child { padding-left:0; }
+  .venue-toolbar .tab:last-child { padding-right:0; }
+  .venue-toolbar>.text-link { min-height:34px; font-size:13px; }
+  .venue-index .venue-name { font-size:16px; }
+  .venue-index .venue-follow { font-size:13px; }
+}
+@media (max-width:359px) {
+  .exhibition-personal { gap:6px; }
+  .exhibition-personal, .exhibition-deadline-jump { font-size:11px; }
+}
+.reader-venue { display:flex; align-items:center; gap:6px 14px; flex-wrap:wrap; margin:10px 0 14px; font:500 14px/1.6 var(--sans); }
+.reader-venue .venue-follow { min-height:32px; color:var(--accent); }
+@media (min-width:701px) and (max-width:860px) {
+  .exhibition-deadline-jump { grid-column:1; }
+}

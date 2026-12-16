@@ -2,7 +2,7 @@ import json
 import unittest
 from datetime import datetime, timezone
 
-from backend.exhibition_assets import compact_list, detail_view, public_items, venue_reference
+from backend.exhibition_assets import compact_list, detail_view, public_items, venue_directory, venue_reference
 from backend.exhibition_priority import add_recommendations, collection, related_event
 from backend.exhibition_signals import ARTISTS, VENUES, ArtistIndex, ReportIndex, VenueRegister, load_entries
 from backend.exhibition_details import BODY_MEDIA_VERSION, _candidate_plan, parse_detail, pick_intro, read_details
@@ -221,6 +221,20 @@ class ExhibitionInventoryTests(unittest.TestCase):
         self.assertEqual(venue_reference(romanized, aliases), ref)
         self.assertNotEqual(venue_reference({**venue, 'prefecture': '26'}, aliases)['venue_id'], ref['venue_id'])
         self.assertEqual(venue_reference({**venue, 'venue': '会場未定'}, aliases), {})
+
+    def test_offseason_venue_directory_keeps_aliases_and_excludes_unlocated_strings(self):
+        rows = {s: {'country': 'JP', 'prefecture': '13', 'venue': s}
+                for s in ('東京都', '会場未定', 'GALLERY TEST 119')}
+        venues = venue_directory(rows)
+        by_name = {v['name']: v for v in venues}
+        self.assertNotIn('東京都', by_name)
+        self.assertNotIn('会場未定', by_name)
+        self.assertEqual(by_name['GALLERY TEST 119']['kind'], 'gallery')
+        mot = by_name['東京都現代美術館']
+        self.assertIn('Museum of Contemporary Art Tokyo', mot['aliases'])
+        old = venue_reference({'country':'JP','prefecture':'13','venue':mot['aliases'][0]}, self.settings['venue_aliases'])
+        self.assertIn(old['venue_id'], [mot['id'], *mot.get('legacy', [])])
+        self.assertEqual(len(venues), len({v['id'] for v in venues}))
 
     def test_official_dates_win_without_erasing_conflict_or_changing_id(self):
         prior = merge_observations([], [self.example()], self.settings, self.instant)

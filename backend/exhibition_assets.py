@@ -6,6 +6,7 @@ from hashlib import sha256
 
 from .exhibition_details import pick_intro
 from .exhibition_priority import add_recommendations
+from .exhibition_signals import VENUES, VenueRegister, load_entries
 from .exhibitions import config, venue_key
 
 ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}')
@@ -60,6 +61,29 @@ def exhibition_entry(template):
             .replace('正在载入头版…', '正在载入展览…', 1))
 
 
+def venue_directory(items):
+    """Include off-season institutions and map older browser bookmarks to the same venue."""
+    register = VenueRegister(load_entries(VENUES, 'venues'), items.values())
+    aliases = config()['venue_aliases']
+    directory = []
+    for venue in register.venues:
+        location = {'country': 'JP', 'prefecture': venue.get('prefecture')}
+        def identifier(name):
+            return venue_reference({**location, 'venue': name}, aliases).get('venue_id')
+        key = identifier(venue['name'])
+        if not key:
+            continue
+        names = [n for n in venue['aliases'] if register.match({**location, 'venue': n}) == venue]
+        legacy = sorted({identifier(n) for n in names} - {key, None})
+        entry = dict(id=key, name=venue['name'], kind=venue['kind'], prefecture=venue['prefecture'])
+        if names:
+            entry['aliases'] = names
+        if legacy:
+            entry['legacy'] = legacy
+        directory.append(entry)
+    return directory
+
+
 def compact_list(catalogue, items):
     rows = []
     for item in items.values():
@@ -74,7 +98,7 @@ def compact_list(catalogue, items):
             row['evidence'] = [{key: e[key] for key in ('status', 'start', 'end', 'last_seen')} for e in evidence]
         rows.append(row)
     return {'schema_version': 1, 'generated_at': catalogue['generated_at'], 'items': rows, 'coverage': catalogue['coverage'],
-            'includes_legacy_events': True}
+            'includes_legacy_events': True, 'venues': venue_directory(items)}
 
 
 def detail_view(row, details, coverage):

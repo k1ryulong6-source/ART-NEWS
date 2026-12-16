@@ -175,3 +175,57 @@ test('private backups retain independent favorite, rating and note fields and re
   assert.throws(()=>X.parseLog({...value,records:[{...value.records[0],rating:6}]}), /无效/);
   assert.equal(C.parseRoute('#exhibitions').view,'exhibitions');
 });
+
+test('venue search handles Japanese, Chinese, English aliases and dormant museums', () => {
+  const {directory,aliases} = X.venueIndex([
+    {id:'mot',name:'東京都現代美術館',aliases:['Museum of Contemporary Art Tokyo'],legacy:['old-id']},
+    {id:'other',name:'東京都美術館'}
+  ]);
+  assert.equal(aliases.get('old-id'),'mot');
+  const venue=directory.get('mot');
+  for (const query of ['东京都现代美术馆','東京都現代美術館','ＭＯＴ','contemporary tokyo','东京现代美术馆']) {
+    assert.ok(X.venueMatches(venue,query),query);
+    assert.ok(!X.venueMatches(directory.get('other'),query));
+  }
+  assert.equal(venue.contemporary,true);
+  const matches=X.rank(C,[row('A',{venue_id:'mot'})],new Map(),{...filters,directory,query:'东京都现代美术馆'});
+  assert.equal(matches.length,1);
+});
+
+test('a followed small gallery is independent of top 100 and includes the next opening', () => {
+  const options={...filters,venues:new Map([['small',{}]])};
+  const gallery={venue_id:'small',recommendation:{tier:1,group:'gallery',importance_score:2}};
+  const others=Array.from({length:120},(_,i)=>row('other'+i,{recommendation:important}));
+  const rows=[...others,row('next',{...gallery,start_date:'2026-12-03'}),
+    row('short',{...gallery,end_date:'2026-11-26'}),row('old',{...gallery,end_date:'2026-11-22'}),
+    row('new',{...gallery}),row('talk',{...gallery,related_event:'讲座'}),
+    row('tentative',{...gallery,status:'tentative'}),row('cancelled',{...gallery,status:'cancelled'})];
+  const feed=X.followFeed(C,rows,new Map(),options);
+  assert.deepEqual(feed.map(x=>x.id),['short','next','new']);
+  assert.deepEqual(X.venuePreview(feed).map(x=>x.id),['short']);
+  assert.equal(feed[0].importanceScore,2);
+  assert.equal(X.followFeed(C,rows,new Map(),{...options,prefecture:'26'}).length,0);
+});
+
+test('follow alerts skip hidden or visited editions, stale dates and uncertain dates', () => {
+  const options={...filters,venues:new Map([['v',{}]])};
+  const show=(id,extra)=>row(id,{venue_id:'v',...extra});
+  const items=[show('first',{duplicate_group:'first'}),show('second',{duplicate_group:'first'}),
+    show('gone',{duplicate_group:'gone'}),show('same',{duplicate_group:'gone'}),
+    show('stale',{last_seen:'2026-10-10'}),show('conflict',{date_conflict:true}),
+    show('normal',{start_date:'2026-10-11'}),show('future',{start_date:'2026-12-16'})];
+  const feed=X.followFeed(C,items,new Map([['first',{status:'visited'}],['gone',{status:'uninterested'}]]),options);
+  assert.equal(feed.length,4);
+  assert.deepEqual(X.venuePreview(feed).map(x=>x.id),['future']);
+});
+
+test('same venue and date programme placeholders are combined, conflicting fair dates never trigger reminders', () => {
+  const options={...filters,venues:new Map([['v',{}]])};
+  const show=(id,name,end_date)=>row(id,{venue_id:'v',title_original:name,end_date});
+  const items=[show('a','サンプライド財団との共催展','2026-12-05'),
+    show('b','「サンプライド財団共催展 スペクトロシンセシスⅤ」','2026-12-05'),
+    show('c','TOKYO ART BOOK FAIR 2026','2026-12-05'),show('d','「TOKYO ART BOOK FAIR #16」','2026-12-07')];
+  const feed=X.followFeed(C,items,new Map(),options);
+  assert.equal(feed.length,2);
+  assert.deepEqual(X.venuePreview(feed).map(r=>r.id),['b']);
+});

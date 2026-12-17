@@ -11,10 +11,13 @@ repository = os.environ['GITHUB_REPOSITORY']
 event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
 trigger = event.get('workflow_run') or {}
 displaced = trigger.get('name') == 'Refresh cultural news'
+# GitHub often delays or skips scheduled runs, so a failed health check counts as
+# a recovery signal however that check itself was started.
+health_failed = trigger.get('name') == 'Check autonomous workflow health' and trigger.get('conclusion') == 'failure'
 if os.environ.get('GITHUB_EVENT_NAME') != 'schedule':
     allowed = {'Refresh cultural news', 'Refresh Japan exhibitions', 'Refresh film calendar', 'Check autonomous workflow health'}
     if (trigger.get('name') not in allowed or trigger.get('head_branch') != 'main'
-            or trigger.get('event') != 'schedule'
+            or (trigger.get('event') != 'schedule' and not health_failed)
             or (trigger.get('head_repository') or {}).get('full_name') != repository):
         raise SystemExit('Ignoring unverified collection event')
 headers = {'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],

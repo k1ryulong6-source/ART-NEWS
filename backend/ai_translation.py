@@ -452,7 +452,8 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                 reason = str(error) if isinstance(error, ServiceError) else type(error).__name__
                 if getattr(error, 'service_retry_recorded', False):
                     report['status'] = 'service_wait'
-                elif isinstance(error, ServiceError) and error.status in (400, 401, 402, 403, 404):
+                elif isinstance(error, ServiceError) and error.status in (400, 401, 402, 403, 404, 410):
+                    # 410: the provider retired the model; waiting an hour will not bring it back.
                     report['status'] = 'configuration_error'
                     ledger['retry_after'] = (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat()
                 else:

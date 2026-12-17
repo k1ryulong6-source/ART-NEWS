@@ -3289,6 +3289,30 @@
       ]
     },
     {
+      "id": "T120",
+      "title": "工作流派发遇到 GitHub 临时错误时重试；千问模型下线按配置错误处理",
+      "status": "doing",
+      "owner": "Claude",
+      "updated_at": "2026-12-17",
+      "depends_on": [],
+      "scope": [
+        "scripts/dispatch_workflow.sh：派发 pages/翻译/健康检查时最多试 4 次，间隔 15、30、45 秒，仍失败才报错",
+        "refresh、autotranslate、exhibitions、film-calendar、cleanup 改用该脚本；autotranslate 查询采集队列失败时跳过续批，不让整次运行失败",
+        "backend/ai_translation.py：HTTP 410（服务商已下线模型）按配置错误处理，6 小时后再试，不再当作 1 小时服务等待",
+        "tests/test_dispatch_workflow.py、tests/test_cloudflare_translation.py 新增测试"
+      ],
+      "acceptance": [
+        "合并后，GitHub 派发接口偶发 500 不再让已保存数据的运行显示失败",
+        "派发持续失败时运行仍然失败，便于发现",
+        "Cloudflare 返回 410 时状态为 configuration_error"
+      ],
+      "evidence": [
+        "2026-12-15 11:29 UTC 翻译运行已保存数据，最后一步派发 automation-health.yml 时 GitHub 返回 HTTP 500，整次运行记为失败，随后健康检查报 translation:failed。",
+        "Cloudflare 千问 @cf/qwen/qwen3-30b-a3b-fp8 在 Cloudflare 模型页标为 2026-11-20 弃用；12-17 运行返回 ai_http_410，11 月初起该路每天只有 1 至 5 次请求、输出 0。换模型需用户决定，本任务不换。",
+        "本地 python -m unittest discover -s tests 全部通过；新 410 测试在旧代码上失败。未合并、未上线。"
+      ]
+    },
+    {
       "id": "T117",
       "title": "展览自动证据评分、场馆底册与同届去重",
       "status": "doing",

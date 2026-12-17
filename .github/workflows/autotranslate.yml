@@ -171,14 +171,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
-          gh workflow run automation-health.yml --ref main --repo "$GITHUB_REPOSITORY"
+          bash scripts/dispatch_workflow.sh pages.yml
+          bash scripts/dispatch_workflow.sh automation-health.yml
           if jq -e '.continue_recommended == true' data/ai-translation-status.json >/dev/null; then
             # Let a waiting collection run first; it will dispatch translation.
+            # If GitHub cannot list collection runs, skip the extra batch rather
+            # than fail a run whose translations were already saved.
             pending_collections=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/refresh.yml/runs?branch=main&per_page=20" \
-              --jq '[.workflow_runs[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "in_progress")] | length')
-            if [ "$pending_collections" -eq 0 ]; then
-              gh workflow run autotranslate.yml --ref main --repo "$GITHUB_REPOSITORY"
+              --jq '[.workflow_runs[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "in_progress")] | length' || echo unknown)
+            if [ "$pending_collections" = '0' ]; then
+              bash scripts/dispatch_workflow.sh autotranslate.yml
             fi
           fi
       - uses: actions/upload-artifact@v4

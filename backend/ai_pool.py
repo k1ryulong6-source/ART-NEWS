@@ -34,12 +34,20 @@ def provider_choice(environ=None):
 
 
 def continue_today(cfg, reports, pending_after, instant=None):
-    """One explicitly authorized Pacific quota day; no empty or endless loop."""
+    """Chain the next batch only after useful work that still has quota; no empty or endless loop.
+
+    With continue_while_free_quota_remains, any day qualifies, but only a free
+    lane's own work and remaining quota count, so a prepaid lane never decides
+    to start another batch. Otherwise only the one authorized drain day does.
+    """
     day = (instant or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/Los_Angeles')).date().isoformat()
-    return (cfg.get('drain_until_quota_day') == day and pending_after > 0
-            and any(r.get('status') in ('run_limit', 'completed', 'partial_failure') and (r.get('requests') or 0) > 0
-                    and type(r.get('requests_today')) is int
-                    and r['requests_today'] < r.get('daily_request_limit', 0) for r in reports))
+    every_day = cfg.get('continue_while_free_quota_remains') is True
+    if pending_after <= 0 or not (every_day or cfg.get('drain_until_quota_day') == day):
+        return False
+    return any(r.get('status') in ('run_limit', 'completed', 'partial_failure') and (r.get('requests') or 0) > 0
+               and type(r.get('requests_today')) is int
+               and r['requests_today'] < r.get('daily_request_limit', 0)
+               and (not every_day or r.get('account_mode') == 'free-project-only') for r in reports)
 
 
 def projects(cfg=None, environ=None):

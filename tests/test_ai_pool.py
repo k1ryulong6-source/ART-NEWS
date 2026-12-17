@@ -197,3 +197,20 @@ class AIPoolTests(unittest.TestCase):
         self.assertFalse(continue_today(cfg, [{**lane, 'status': 'service_wait'}], 20, instant))
         self.assertFalse(continue_today(cfg, [{**lane, 'requests_today': 500}], 20, instant))
         self.assertFalse(continue_today(cfg, [lane], 20, datetime(2026, 10, 16, 8, tzinfo=timezone.utc)))
+
+    def test_every_day_chaining_counts_only_free_lanes_with_quota_left(self):
+        cfg = {'drain_until_quota_day': '2026-10-15', 'continue_while_free_quota_remains': True}
+        instant = datetime(2026, 12, 17, 6, tzinfo=timezone.utc)
+        free = {'status': 'run_limit', 'requests': 20, 'requests_today': 100, 'daily_request_limit': 500,
+                'account_mode': 'free-project-only'}
+        prepaid = {**free, 'account_mode': 'user-authorized-prepaid'}
+        self.assertTrue(continue_today(cfg, [free], 20, instant))
+        self.assertTrue(continue_today(cfg, [prepaid, free], 20, instant))
+        # A prepaid lane alone never starts another batch, however much it did.
+        self.assertFalse(continue_today(cfg, [prepaid], 20, instant))
+        self.assertFalse(continue_today(cfg, [prepaid, {**free, 'status': 'service_wait'}], 20, instant))
+        # Limits and loop guards still hold every day.
+        self.assertFalse(continue_today(cfg, [{**free, 'requests_today': 500}], 20, instant))
+        self.assertFalse(continue_today(cfg, [{**free, 'requests': 0}], 20, instant))
+        self.assertFalse(continue_today(cfg, [free], 0, instant))
+        self.assertFalse(continue_today({**cfg, 'continue_while_free_quota_remains': False}, [free], 20, instant))

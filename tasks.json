@@ -3290,7 +3290,7 @@
     },
     {
       "id": "T120",
-      "title": "工作流派发遇到 GitHub 临时错误时重试；千问模型下线按配置错误处理",
+      "title": "工作流派发遇到 GitHub 临时错误时重试；千问模型下线按配置错误处理；免费额度有剩时自动续批",
       "status": "doing",
       "owner": "Claude",
       "updated_at": "2026-12-17",
@@ -3299,16 +3299,19 @@
         "scripts/dispatch_workflow.sh：派发 pages/翻译/健康检查时最多试 4 次，间隔 15、30、45 秒，仍失败才报错",
         "refresh、autotranslate、exhibitions、film-calendar、cleanup 改用该脚本；autotranslate 查询采集队列失败时跳过续批，不让整次运行失败",
         "backend/ai_translation.py：HTTP 410（服务商已下线模型）按配置错误处理，6 小时后再试，不再当作 1 小时服务等待",
-        "tests/test_dispatch_workflow.py、tests/test_cloudflare_translation.py 新增测试"
+        "tests/test_dispatch_workflow.py、tests/test_cloudflare_translation.py 新增测试",
+        "2026-12-17 用户同意：config/ai-translation.json 加 continue_while_free_quota_remains=true，每天只要免费 Gemini 路本批有实际请求、当日额度未满、仍有待译，就派发下一批；只看免费路，预付费 DeepSeek 不单独触发续批。tests/test_ai_pool.py 新增测试"
       ],
       "acceptance": [
         "合并后，GitHub 派发接口偶发 500 不再让已保存数据的运行显示失败",
         "派发持续失败时运行仍然失败，便于发现",
-        "Cloudflare 返回 410 时状态为 configuration_error"
+        "Cloudflare 返回 410 时状态为 configuration_error",
+        "合并后普通日子免费额度有剩时 continue_recommended 为真，翻译运行接力派发；500 次/太平洋日、40 次/480 秒、15 秒间隔不变"
       ],
       "evidence": [
         "2026-12-15 11:29 UTC 翻译运行已保存数据，最后一步派发 automation-health.yml 时 GitHub 返回 HTTP 500，整次运行记为失败，随后健康检查报 translation:failed。",
         "Cloudflare 千问 @cf/qwen/qwen3-30b-a3b-fp8 在 Cloudflare 模型页标为 2026-11-20 弃用；12-17 运行返回 ai_http_410，11 月初起该路每天只有 1 至 5 次请求、输出 0。换模型需用户决定，本任务不换。",
+        "2026-12-10 至 17 日 autotranslate.yml 定为每 30 分钟，GitHub 实际只按排程启动 11 次；同期两路 Gemini 每天各用约 10 至 150 次，待译 3,327 篇。原续批只在 2026-10-15 授权日生效。",
         "本地 python -m unittest discover -s tests 全部通过；新 410 测试在旧代码上失败。未合并、未上线。"
       ]
     },

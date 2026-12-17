@@ -98,3 +98,39 @@ class WorkflowHealthTests(unittest.TestCase):
                 with patch.dict(os.environ,env), patch('urllib.request.urlopen',fake):
                     runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/recover_collection.py'))
             self.assertEqual(calls,[{'ref':'main','inputs':{'recovery_only':True}}] if status=='completed' else [])
+
+    def test_failed_health_check_recovers_missed_collection_from_any_trigger(self):
+        import json
+        import os
+        import runpy
+        from io import BytesIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        script = str(Path(__file__).resolve().parents[1]/'scripts/recover_collection.py')
+        for event_name, conclusion, expected in (('workflow_dispatch', 'failure', True),
+                                                  ('workflow_run', 'failure', True),
+                                                  ('workflow_dispatch', 'success', None)):
+            calls = []
+            def fake(request, **kwargs):
+                if request.data:
+                    calls.append(json.loads(request.data))
+                    response = BytesIO()
+                    response.status = 204
+                    return response
+                row = self.row(updated='2001-10-15T00:00:00Z', created='2001-10-15T00:00:00Z')
+                return BytesIO(json.dumps({'workflow_runs': [row]}).encode())
+            trigger = {'name': 'Check autonomous workflow health', 'event': event_name, 'conclusion': conclusion,
+                       'head_branch': 'main', 'head_repository': {'full_name': 'example/test'}}
+            with TemporaryDirectory() as directory:
+                event = Path(directory)/'event.json'
+                event.write_text(json.dumps({'workflow_run': trigger}))
+                env = {'GITHUB_EVENT_PATH': str(event), 'GITHUB_EVENT_NAME': 'workflow_run',
+                       'GITHUB_TOKEN': 'test', 'GITHUB_REPOSITORY': 'example/test'}
+                with patch.dict(os.environ, env), patch('urllib.request.urlopen', fake):
+                    if expected is None:
+                        with self.assertRaises(SystemExit):
+                            runpy.run_path(script)
+                    else:
+                        runpy.run_path(script)
+            self.assertEqual(calls, [{'ref': 'main', 'inputs': {'recovery_only': True}}] if expected else [])

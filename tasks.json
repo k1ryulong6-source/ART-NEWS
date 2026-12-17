@@ -3319,6 +3319,28 @@
         "同馆同期归一化包含与相似度 ≥0.9 各余 0 对。底册 1,470 家，4 个未匹配名称涉及 9 条全目录记录。56 场常规馆藏 P=0。",
         "按种子 117 对照 60 个署名，60 个为人名，58 个为主体或联展主角。仅限固定快照，仍有 518 场暂估。"
       ]
+    },
+    {
+      "id": "T119",
+      "title": "健康检查失败时补跑错过的新闻采集",
+      "status": "doing",
+      "owner": "Claude",
+      "updated_at": "2026-12-17",
+      "depends_on": [],
+      "scope": [
+        "collection-recovery.yml 在健康检查失败后运行，不论该检查由什么触发",
+        "recover_collection.py 接受失败的健康检查作为补跑信号",
+        "tests/test_workflow_health.py 新增对应测试"
+      ],
+      "acceptance": [
+        "合并后，下一次 collection:no_recent_success 由补跑工作流派发一次 recovery_only 采集",
+        "没有采集在运行、翻译写入者空闲时才派发，不重复派发",
+        "健康检查成功或非定时的其他来源仍被忽略"
+      ],
+      "evidence": [
+        "2026-12-15 至 16 有 6 封失败通知，5 次为 collection:no_recent_success。refresh.yml 定为每 2 小时，实际间隔 6 至 18 小时，如 12-16 05:55 至 16:20 UTC。当时的健康检查由发布页触发，补跑被跳过。",
+        "本地 python -m unittest discover -s tests 364 项通过（跳过 1 项），scripts/check_project.py 通过。新测试在旧脚本上失败。未合并、未上线。"
+      ]
     }
   ]
 }

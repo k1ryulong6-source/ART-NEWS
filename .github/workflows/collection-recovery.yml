@@ -18,7 +18,9 @@ jobs:
       github.event_name == 'schedule' ||
       (github.event.workflow_run.event == 'schedule' &&
        (github.event.workflow_run.name != 'Refresh cultural news' ||
-        github.event.workflow_run.conclusion == 'cancelled'))
+        github.event.workflow_run.conclusion == 'cancelled')) ||
+      (github.event.workflow_run.name == 'Check autonomous workflow health' &&
+       github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

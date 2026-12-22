@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 from urllib.error import URLError
 from backend.cloudflare_translation import (MODEL, SCALE, CloudflareTranslator, NeuronBudget,
-    configuration, load_budget, reserve_neurons, reserve_cloudflare, run_cloudflare, utc_day)
+    configuration, load_budget, reserve_neurons, reserve_cloudflare, run_cloudflare, run_exit_code, utc_day)
 from backend.ai_translation import ProviderBudgetError, ServiceError
 from backend.autonomous_translation import write_json
 from backend.storage import Store
@@ -100,6 +100,14 @@ class CloudflareTests(unittest.TestCase):
         self.assertEqual(r['requests'], 1)
         wait = datetime.fromisoformat(r['retry_after']) - datetime.now(timezone.utc)
         self.assertGreater(wait.total_seconds(), 5 * 3600)
+
+    def test_unavailable_backup_lane_does_not_fail_the_translation_run(self):
+        self.assertEqual(run_exit_code('configuration_error'), 0)
+        self.assertEqual(run_exit_code('service_wait'), 0)
+        self.assertEqual(run_exit_code('completed'), 0)
+        # An unexpected worker error stays visible, and a probe tests this lane only.
+        self.assertEqual(run_exit_code('failed'), 1)
+        self.assertEqual(run_exit_code('configuration_error', probe=True), 1)
 
     def test_truncated_output_never_publishes(self):
         def truncated(payload):

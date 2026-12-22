@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.cloudflare_translation import reserve_cloudflare, run_cloudflare
+from backend.cloudflare_translation import reserve_cloudflare, run_cloudflare, run_exit_code
 from backend.autonomous_translation import write_json
 from backend.storage import ROOT, Store, now
 
@@ -28,5 +28,6 @@ else:
     name = 'cloudflare-verification-report.json' if args.probe else 'cloudflare-translation-status.json'
     write_json(ROOT / 'data' / name, report)
 print(json.dumps(report, ensure_ascii=False, indent=2))
-if report['status'] in ('failed', 'configuration_error'):
-    raise SystemExit(1)
+if report['status'] == 'configuration_error':
+    print('::warning::Cloudflare backup translation is unavailable: ' + str(report.get('error') or 'configuration_error'))
+raise SystemExit(run_exit_code(report['status'], args.probe))

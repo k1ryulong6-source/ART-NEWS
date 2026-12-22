@@ -331,6 +331,18 @@ def run_cloudflare(store, identity, *, root=ROOT, environ=None, probe=False, ret
         status['finished_at'] = now()
 
 
+def run_exit_code(status, probe=False):
+    """A retired model or refused key on this backup lane must not fail the run.
+
+    Gemini's translations are saved either way; the status file and a workflow
+    warning keep the fault visible. A verification probe, whose only purpose is
+    this lane, still fails, and so does an unexpected worker error.
+    """
+    if status == 'failed':
+        return 1
+    return 1 if probe and status == 'configuration_error' else 0
+
+
 def restore_completed(store, root=ROOT):
     """Publish only complete source-bound saved copies; never make an API call.
 

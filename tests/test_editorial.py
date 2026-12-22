@@ -131,3 +131,50 @@ class NumbersPreservedTests(unittest.TestCase):
                                    ('3 films', '一部电影'), ('in 2026', '在二〇二六年'),
                                    ('11 artists', '十一位艺术家'), ('the 1960s', '那个年代')):
             self.assertFalse(numbers_preserved(source, translated), source)
+
+    def test_magnitudes_in_source_languages_match_equal_chinese_amounts(self):
+        from backend.editorial import missing_numbers
+        for source, translated in (
+                ('It made $101.6m on 3,602 screens', '在3602块银幕上收入1.016亿美元'),
+                ('worth $8.2bn, or $1.2tn', '价值82亿美元，即1.2万亿美元'), ('opened on $408.5k', '首周末40.85万美元'),
+                ('$60 to $80 million', '6000万至8000万美元'), ('over $4 trillion', '超过4万亿美元'),
+                ('a $40-million-budgeted film', '一部预算4000万美元的电影'),
+                ('90 Millionen Tonträger', '9000万张唱片'), ('recaudó 40 millones de dólares', '收入4000万美元'),
+                ('US$ 100 milhões', '1亿美元'), ('165 milioni di dollari', '1.65亿美元'), ('fino a 12mila dollari', '高达1.2万美元'),
+                ('3,5 Millionen Besucher', '350万名观众'), ('en 3.602 salas', '在3602间影院'), ('1 200 000 euros', '120万欧元'),
+                ('1億2000万円', '1.2亿日元'), ('55 万 5000 石', '55万5000石'), ('le 18 à 7.30pm', '18日晚上7点30分'),
+                ('from 5 PM', '17:00起'), ('Filmfestival (11.-22.11.2026)', '电影节（2026年11月11日至22日）'),
+                ('späten 1930er bis 1970er-Jahre', '20世纪30年代末至70年代'), ('nel 2013-14', '2013至2014年'),
+                ('油彩12点、水彩3点', '油画12幅、水彩3幅'), ('2.3m copies', '230万册')):
+            self.assertEqual(missing_numbers(source, translated), [], source)
+
+    def test_wrong_magnitudes_are_still_rejected(self):
+        from backend.editorial import numbers_preserved
+        for source, translated in (
+                ('a €230m transformation', '耗资230万欧元的改造'), ('$36 billion', '36亿美元'), ('£85.2m', '85.2万英镑'),
+                ('40 millones de dólares', '40美元'), ('$80+ trillion', '80万美元'), ('3,5 Millionen', '35万'),
+                ('en 3.602 salas', '在3间影院'), ('from 5 PM', '晚间开始'), ('1億2000万円', '1.2万日元'),
+                ('May 19, 2026 in Cannes', '在戛纳举行')):
+            self.assertFalse(numbers_preserved(source, translated), source)
+
+    def test_number_guide_gives_the_finished_chinese_amount(self):
+        from backend.editorial import number_guide, numbers_preserved
+        literals, conversions = number_guide('In 2026 it made £85.2m, $36 billion and 1億2000万円 on 12 screens')
+        self.assertEqual(literals, ['2026', '12'])
+        self.assertEqual(conversions, {'85.2m': '8520万', '36 billion': '360亿', '1億2000万': '1.2亿'})
+        for printed, shown in conversions.items():
+            self.assertTrue(numbers_preserved('£' + printed, shown))
+
+    def test_only_name_lists_and_unchanged_captions_may_stay_foreign(self):
+        from backend.editorial import names_only
+        self.assertTrue(names_only('Sunny Dancer – Bella Ramsey, Daniel Quinn-Toye, Ruby Stokes, Earl Cave, Conrad Khan, Jasmine Elcock'))
+        self.assertTrue(names_only('Associazione Barriera Via Crescentino, 25 associazionebarriera.com @associazionebarriera +39 3465875407'))
+        self.assertTrue(names_only('李鈺淇以動畫、裝置與繪畫為創作媒介，探究地方、記憶與身份如何構成。'))
+        self.assertFalse(names_only('Kumari died on March 31, 1972, weeks after the film opened. Now the 4K restoration is back.'))
+        self.assertFalse(names_only('前期展示の見どころの一つが、川合玉堂の作品3点です。'))
+        row = {'title_original': 'Title', 'article_blocks_json': json.dumps([{'type': 'paragraph', 'text': "'Minotaur' Mubi"}])}
+        result = {'title_zh': '标题', 'excerpt_zh': '', 'blocks': [{'index': 0, 'text': '《Minotaur》 Mubi'}]}
+        self.assertEqual(checked_result(row, result)['blocks'][0]['text'], '《Minotaur》 Mubi')
+        result['blocks'][0]['text'] = 'Minotaur, released by Mubi'
+        with self.assertRaisesRegex(ValueError, 'block_not_chinese'):
+            checked_result(row, result)

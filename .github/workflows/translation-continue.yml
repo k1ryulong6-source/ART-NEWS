@@ -1,0 +1,35 @@
+name: Continue translation after a busy provider
+# Started by autotranslate.yml when every free lane answered 503. It only waits
+# and starts the next batch: no secrets, no model call, no data change.
+on:
+  workflow_dispatch:
+    inputs:
+      wait_seconds:
+        description: Recorded provider backoff, 60 to 1800 seconds
+        type: string
+        default: '600'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: translation-continue
+  cancel-in-progress: true
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: scripts
+      - name: Wait for the recorded backoff, then start one batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_SECONDS: ${{ inputs.wait_seconds }}
+        run: |
+          case "$WAIT_SECONDS" in ''|*[!0-9]*|?????*) WAIT_SECONDS=600 ;; esac
+          [ "$WAIT_SECONDS" -ge 60 ] || WAIT_SECONDS=60
+          [ "$WAIT_SECONDS" -le 1800 ] || WAIT_SECONDS=1800
+          sleep "$WAIT_SECONDS"
+          bash scripts/continue_translation.sh

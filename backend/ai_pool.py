@@ -50,6 +50,31 @@ def continue_today(cfg, reports, pending_after, instant=None):
                and (not every_day or r.get('account_mode') == 'free-project-only') for r in reports)
 
 
+def continue_after_wait(cfg, reports, pending_after, instant=None):
+    """Seconds to wait before trying again when every free lane only met a busy provider.
+
+    A 503 used to end the chain until GitHub happened to start the schedule,
+    which since November is only a few times a day. The wait is the lane's own
+    recorded backoff, between one and thirty minutes. A 429, a daily limit or a
+    configuration error never qualifies: those waits belong to the provider.
+    """
+    if cfg.get('continue_after_service_wait') is not True or pending_after <= 0:
+        return None
+    moment = instant or datetime.now(timezone.utc)
+    waits = []
+    for report in reports:
+        if (report.get('status') != 'service_wait' or report.get('account_mode') != 'free-project-only'
+                or type(report.get('requests_today')) is not int
+                or report['requests_today'] >= report.get('daily_request_limit', 0)):
+            continue
+        try:
+            retry = datetime.fromisoformat(report['retry_after'].replace('Z', '+00:00'))
+        except (KeyError, AttributeError, ValueError):
+            continue
+        waits.append(int((retry - moment).total_seconds()) + 5)
+    return min(1800, max(60, min(waits))) if waits else None
+
+
 def projects(cfg=None, environ=None):
     cfg = cfg or configuration()
     environ = os.environ if environ is None else environ
@@ -219,6 +244,10 @@ def run_pool(store, reservation_id, *, root=ROOT, cfg=None, environ=None,
                                         if p['id'] in {r['id'] for r in active})
     report['pending_after'] = len(pending) - len(report['translated'])
     report['continue_recommended'] = continue_today(cfg, active, report['pending_after'])
+    if not report['continue_recommended']:
+        wait = continue_after_wait(cfg, active, report['pending_after'])
+        if wait is not None:
+            report['continue_after_seconds'] = wait
     report['seconds'] = max((r.get('seconds', 0) for r in active), default=0)
     if len(active) == 1:
         for field in ('retry_after', 'error'):

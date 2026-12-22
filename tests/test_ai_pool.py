@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from backend.ai_pool import reserve_pool, run_pool, continue_today
+from backend.ai_pool import reserve_pool, run_pool, continue_after_wait, continue_today
 from backend.ai_translation import GeminiTranslator, ServiceError, configuration
 from backend.articles import collect_articles
 from backend.ingestion import content_record
@@ -197,6 +197,21 @@ class AIPoolTests(unittest.TestCase):
         self.assertFalse(continue_today(cfg, [{**lane, 'status': 'service_wait'}], 20, instant))
         self.assertFalse(continue_today(cfg, [{**lane, 'requests_today': 500}], 20, instant))
         self.assertFalse(continue_today(cfg, [lane], 20, datetime(2026, 10, 16, 8, tzinfo=timezone.utc)))
+
+    def test_busy_provider_continues_after_its_own_backoff_only(self):
+        cfg = {'continue_after_service_wait': True}
+        instant = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
+        lane = {'status': 'service_wait', 'requests': 3, 'requests_today': 40, 'daily_request_limit': 500,
+                'account_mode': 'free-project-only', 'retry_after': '2026-12-22T09:08:00+00:00'}
+        self.assertEqual(continue_after_wait(cfg, [lane], 20, instant), 485)
+        # The earliest lane decides; waits stay between one and thirty minutes.
+        self.assertEqual(continue_after_wait(cfg, [lane, {**lane, 'retry_after': '2026-12-22T08:50:00Z'}], 20, instant), 60)
+        self.assertEqual(continue_after_wait(cfg, [{**lane, 'retry_after': '2026-12-22T12:00:00Z'}], 20, instant), 1800)
+        for other in ({'status': 'quota_wait'}, {'status': 'daily_limit'}, {'status': 'configuration_error'},
+                      {'requests_today': 500}, {'account_mode': 'user-authorized-prepaid'}, {'retry_after': None}):
+            self.assertIsNone(continue_after_wait(cfg, [{**lane, **other}], 20, instant), other)
+        self.assertIsNone(continue_after_wait(cfg, [lane], 0, instant))
+        self.assertIsNone(continue_after_wait({}, [lane], 20, instant))
 
     def test_every_day_chaining_counts_only_free_lanes_with_quota_left(self):
         cfg = {'drain_until_quota_day': '2026-10-15', 'continue_while_free_quota_remains': True}

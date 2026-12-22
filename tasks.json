@@ -3289,6 +3289,32 @@
       ]
     },
     {
+      "id": "T121",
+      "title": "降低译稿误退、遇忙自动接续，让待译积压下降",
+      "status": "doing",
+      "owner": "Claude",
+      "updated_at": "2026-12-22",
+      "depends_on": [],
+      "scope": [
+        "backend/editorial.py：数字检查按数值比较，识别来源语种的数量级、千分位、小数、区间、日期和时刻；未译判断放行纯专名段落",
+        "backend/ai_translation.py：请求附 number_conversions 与 previous_problems；连续被退按次数递增等待",
+        "backend/ai_pool.py、autotranslate.yml、translation-continue.yml、scripts/continue_translation.sh：两路免费 Gemini 都遇 503 时，在数据写锁外等退避结束再启动一批；有采集等数据任务等待时让路",
+        "backend/priority.py：旧稿份额先给普通级以上，资料级每批固定 1 篇"
+      ],
+      "acceptance": [
+        "合并后一周内 failed 与 translated 之比明显低于合并前的 1.7",
+        "普通日子两路 Gemini 的 requests_today 接近 500",
+        "pending_after 逐日下降",
+        "免费模式、每日与每批上限、已有译稿不变"
+      ],
+      "evidence": [
+        "最近 100 轮：3,077 次请求，译成 873 篇，退回 1,501 次，503 共 301 次。",
+        "606 条已保存的缺数字记录中 291 条按数值复核为一致；314 篇中 106 篇不再有任何问题。",
+        "对 96,201 段已发布译文复查，新规则仅多退 17 段。",
+        "未合并、未上线。"
+      ]
+    },
+    {
       "id": "T120",
       "title": "工作流派发遇到 GitHub 临时错误时重试；千问模型下线按配置错误处理；免费额度有剩时自动续批；Cloudflare 定时触发器",
       "status": "doing",

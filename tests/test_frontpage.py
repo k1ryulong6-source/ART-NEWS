@@ -193,6 +193,17 @@ console.log(JSON.stringify(C.frontpageRows(input.snapshot.content,input.preferen
                 self.assertTrue(all(next(i for i, r in enumerate(selected) if r['id'] == old) >= 4 for old in backlog))
         self.assertEqual(translation_batch([], 0), ([], []))
 
+    def test_old_share_prefers_ordinary_news_but_keeps_one_reference_slot(self):
+        def rows(kind, priority, count, day):
+            return [{'id': kind + str(i), 'translation_priority': {'priority': priority}, 'published_at': day} for i in range(count)]
+        queue = rows('new-', 'P2', 40, '2026-12-20') + rows('old-', 'P2', 20, '2026-11-20') + rows('ref-', 'P3', 30, '2020-01-01')
+        selected, backlog = translation_batch(queue, 40)
+        self.assertEqual(len(selected), 40)
+        self.assertEqual([identifier[:4] for identifier in backlog], ['old-'] * 7 + ['ref-'])
+        # Reference copies take the whole share once no other old news is left.
+        _, backlog = translation_batch(rows('new-', 'P2', 32, '2026-12-20') + rows('ref-', 'P3', 30, '2020-01-01'), 40)
+        self.assertEqual([identifier[:4] for identifier in backlog], ['ref-'] * 8)
+
     def test_all_frontpage_headlines_receive_metadata_and_ai_uses_it(self):
         snapshot = self.fixture()
         ranks = rank_snapshot(snapshot, REFERENCE)

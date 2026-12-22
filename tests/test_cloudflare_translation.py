@@ -93,6 +93,14 @@ class CloudflareTests(unittest.TestCase):
         self.assertNotIn(self.env()['CLOUDFLARE_API_TOKEN'], json.dumps(r))
         self.assertNotIn(self.env()['CLOUDFLARE_ACCOUNT_ID'], json.dumps(r))
 
+    def test_retired_model_is_a_configuration_error_not_a_short_service_wait(self):
+        def gone(_): raise ServiceError(410)
+        r = self.run_worker(transport=gone)
+        self.assertEqual(r['status'], 'configuration_error')
+        self.assertEqual(r['requests'], 1)
+        wait = datetime.fromisoformat(r['retry_after']) - datetime.now(timezone.utc)
+        self.assertGreater(wait.total_seconds(), 5 * 3600)
+
     def test_truncated_output_never_publishes(self):
         def truncated(payload):
             r = self.transport(payload);r['result']['choices'][0]['finish_reason'] = 'length';return r

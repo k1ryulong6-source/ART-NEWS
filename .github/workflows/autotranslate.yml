@@ -171,15 +171,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
-          gh workflow run automation-health.yml --ref main --repo "$GITHUB_REPOSITORY"
+          bash scripts/dispatch_workflow.sh pages.yml
+          bash scripts/dispatch_workflow.sh automation-health.yml
           if jq -e '.continue_recommended == true' data/ai-translation-status.json >/dev/null; then
-            # Let a waiting collection run first; it will dispatch translation.
-            pending_collections=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/refresh.yml/runs?branch=main&per_page=20" \
-              --jq '[.workflow_runs[] | select(.status == "queued" or .status == "pending" or .status == "waiting" or .status == "in_progress")] | length')
-            if [ "$pending_collections" -eq 0 ]; then
-              gh workflow run autotranslate.yml --ref main --repo "$GITHUB_REPOSITORY"
-            fi
+            bash scripts/continue_translation.sh
+          elif wait=$(jq -er '.continue_after_seconds' data/ai-translation-status.json); then
+            # Every free lane met a busy provider. Wait outside this run, so
+            # collection and publication are not held up by the data-write lock.
+            bash scripts/dispatch_workflow.sh translation-continue.yml -f wait_seconds="$wait"
           fi
       - uses: actions/upload-artifact@v4
         if: always()

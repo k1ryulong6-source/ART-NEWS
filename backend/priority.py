@@ -152,7 +152,16 @@ def translation_batch(rows, limit, backlog_slots=8):
     old_count = min(backlog_slots, limit // 4, max(0, limit - len(heads)))
     urgent = rest[:max(0, limit - len(heads) - old_count)]
     seen = head_ids | {r['id'] for r in urgent}
-    old = [r for r in sorted(rest, key=lambda r: (r.get('published_at') or '', r['id'])) if r['id'] not in seen][:old_count]
+    # The old share goes to ordinary news first. One slot stays with reference
+    # copies so they keep moving; they fill the share once nothing else is old.
+    aged = [r for r in sorted(rest, key=lambda r: (r.get('published_at') or '', r['id'])) if r['id'] not in seen]
+    reference = [r for r in aged if r.get('translation_priority', {}).get('priority') == 'P3']
+    ordinary = [r for r in aged if r.get('translation_priority', {}).get('priority') != 'P3']
+    if ordinary and reference and old_count > 1:
+        old = ordinary[:old_count - 1]
+        old = [*old, *reference[:old_count - len(old)]]
+    else:
+        old = [*ordinary, *reference][:old_count]
     backlog_ids = [r['id'] for r in old]
     selected = list(heads)
     while urgent or old:

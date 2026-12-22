@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from datetime import datetime, timedelta, timezone
 from tests import test_autonomous_translation as fixtures
-from backend.ai_translation import GeminiTranslator, ServiceError, configuration, run_ai, source_units, reserve_requests
+from backend.ai_translation import GeminiTranslator, ServiceError, configuration, run_ai, source_units, reserve_requests, retry_delay, unit_document
 
 
 class AITranslationTests(unittest.TestCase):
@@ -115,6 +115,61 @@ class AITranslationTests(unittest.TestCase):
         self.assertEqual(called, ['block:0:text:0'])
         self.assertEqual(resumed['translated'], [self.row['id']])
         self.assertEqual(resumed['requests_today'], 2)
+
+    def test_rejected_unit_is_explained_to_the_next_request_and_backs_off(self):
+        seen = []
+        def broken(payload):
+            doc = json.loads(payload['contents'][0]['parts'][0]['text'])
+            seen.append(doc.get('previous_problems'))
+            outputs = {u['key']: '译文：' + u['text'] for u in doc['original_units'] if u['key'] in doc['requested_keys']}
+            outputs['block:0:text:0'] = '仍然漏掉数字。'
+            return {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps({'outputs': outputs})}]}}]}
+        path = self.root / 'ai-progress' / (self.row['id'] + '.json')
+        waits = []
+        for _ in range(3):
+            self.run_ai_worker(GeminiTranslator('fixture', transport=broken))
+            state = json.loads(path.read_text())
+            waits.append((datetime.fromisoformat(state['retry_after']) - datetime.now(timezone.utc)).total_seconds() / 3600)
+            state['retry_after'] = '2000-01-01T00:00:00+00:00'; path.write_text(json.dumps(state))
+        self.assertIsNone(seen[0])
+        self.assertEqual(set(seen[1]), {'block:0:text:0'})
+        self.assertIn('2026', seen[1]['block:0:text:0'])
+        self.assertAlmostEqual(waits[1] / waits[0], 2, places=1)
+        self.assertAlmostEqual(waits[2] / waits[0], 4, places=1)
+        # The explanation goes away with the problem.
+        report = self.run_ai_worker(self.provider())
+        self.assertEqual(report['translated'], [self.row['id']])
+
+    def test_retry_delay_is_bounded_for_both_queues(self):
+        cfg = configuration()
+        hours = [retry_delay(cfg, n, False).total_seconds() / 3600 for n in (0, 1, 2, 3, 4, 5, 6, 60)]
+        self.assertEqual(hours, [6, 6, 12, 24, 48, 96, 168, 168])
+        minutes = [retry_delay(cfg, n, True).total_seconds() / 60 for n in (1, 2, 3, 4, 5, 60)]
+        self.assertEqual(minutes, [30, 60, 120, 240, 360, 360])
+
+    def test_units_carry_finished_amounts_instead_of_bare_digits(self):
+        unit = unit_document('block:0:text:0', 'It cost $7 million in 2026.')
+        self.assertEqual(unit['numeric_literals'], ['2026'])
+        self.assertEqual(unit['number_conversions'], {'7 million': '700万'})
+        self.assertNotIn('number_conversions', unit_document('title:0', 'Festival 2026'))
+
+    def test_name_list_is_accepted_unchanged_only_after_an_explicit_second_request(self):
+        names = 'Bella Ramsey, Daniel Quinn-Toye, Ruby Stokes, Earl Cave, Conrad Khan, Jasmine Elcock, Louis Gaunt, Josie Walker'
+        with self.store.connect() as db:
+            blocks = json.loads(self.row['article_blocks_json']) + [{'type': 'paragraph', 'text': names}]
+            db.execute('UPDATE content SET article_blocks_json=? WHERE id=?', (json.dumps(blocks), self.row['id']))
+        key = f'block:{len(blocks) - 1}:text:0'
+        def verbatim(payload):
+            doc = json.loads(payload['contents'][0]['parts'][0]['text'])
+            outputs = {u['key']: u['text'] if u['key'] == key else '译文：' + u['text']
+                       for u in doc['original_units'] if u['key'] in doc['requested_keys']}
+            return {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps({'outputs': outputs})}]}}]}
+        first = self.run_ai_worker(GeminiTranslator('fixture', transport=verbatim))
+        self.assertEqual(first['failed'][0]['reason'], 'ai_paragraph_not_translated:' + key)
+        path = self.root / 'ai-progress' / (self.row['id'] + '.json')
+        state = json.loads(path.read_text()); state['retry_after'] = '2000-01-01T00:00:00+00:00'; path.write_text(json.dumps(state))
+        second = self.run_ai_worker(GeminiTranslator('fixture', transport=verbatim))
+        self.assertEqual(second['translated'], [self.row['id']])
 
     def test_assembled_failure_only_removes_keys_of_the_failed_field(self):
         def broken(payload):

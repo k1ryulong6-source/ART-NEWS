@@ -10,7 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 from .storage import ROOT, now
-from .editorial import checked_result, numbers, numbers_preserved, publish_translation, rules
+from .editorial import (checked_result, missing_numbers, names_only, number_guide, numbers, numbers_preserved,
+                        publish_translation, rules, untranslated_copy)
 from .autonomous_translation import assemble, write_json, read_checkpoint
 from .priority import rank_snapshot, translation_batch
 from . import ai_retry
@@ -27,7 +28,10 @@ INSTRUCTION = ('你是电影、艺术、摄影新闻译者。先通读全部原�
                '未知译名保留原名，作品编码、数字、时间、金额、URL及版权人不得丢失。'
                '阿拉伯数字的字面形式原样保留，不改成中文数字、不换算单位、不改动数字内部的标点。'
                '每个单元的numeric_literals列出需要保留的原文数字；逐项原样保留在该单元译文中。'
+               'number_conversions列出带百万、十亿、million、m、bn、億等单位的数量及其准确中文写法，直接采用给出的写法，'
+               '不要自行换算，也不要保留m、bn、k等缩写。'
                '例如“2人”写“2人”，“1960s”写“1960年代”，“$4 million”写“400万美元”，“10 Things I Hate About You”等含数字的片名保留数字。'
+               'previous_problems如存在，列出上一次这些单元未通过程序检查的原因，这次务必改正。'
                '相邻单元可能是同一段的片段，应联系上下文翻译，但每个单元只对应自己的内容。'
                '输出JSON对象：{"outputs":{"单元key":"中文译文",...}}，不要Markdown。')
 
@@ -164,6 +168,40 @@ def invalid_assembled_keys(row, translation, keys):
     return rejected
 
 
+def unit_document(key, text):
+    literals, conversions = number_guide(text)
+    unit = {'key': key, 'text': text, 'numeric_literals': literals}
+    if conversions:
+        unit['number_conversions'] = conversions
+    return unit
+
+
+def rejection_note(reason, source='', translated=''):
+    """What the next request for this unit must fix; stored without any source text."""
+    if reason == 'ai_numbers_missing':
+        _, conversions = number_guide(source)
+        spelled = {canonical_value: shown for canonical_value, shown in
+                   ((next(iter(numbers(printed)), None), shown) for printed, shown in conversions.items())}
+        wanted = [spelled.get(value, value) for value in missing_numbers(source, translated)]
+        return '译文缺少这些数字，必须用阿拉伯数字写出：' + '、'.join(wanted[:20])
+    return {'ai_paragraph_not_translated': '上次原样返回了外文；请译成中文，只有整段都是人名、片名、地址或文献条目时才可保留原文',
+            'ai_translation_expansion': '上次译文过长；只译本单元内容',
+            'empty_ai_translation': '上次译文为空'}.get(reason, '上次译文没有中文；请译成中文，专名可保留')
+
+
+def retry_delay(cfg, failures, is_headline):
+    """Repeated rejections back off, so a few stubborn articles cannot eat the daily quota.
+
+    Ordinary articles wait 6, 12, 24 … hours up to a week; headline candidates
+    start at 30 minutes and never wait longer than one ordinary retry period.
+    """
+    doubling = 2 ** min(max(failures, 1) - 1, 10)
+    regular = timedelta(hours=cfg['article_retry_hours'])
+    if is_headline:
+        return min(timedelta(minutes=cfg.get('headline_retry_minutes', 30)) * doubling, regular)
+    return min(regular * doubling, timedelta(hours=cfg.get('article_retry_max_hours', 168)))
+
+
 def selected_rows(rows, snapshot, limit):
     priorities = rank_snapshot(snapshot)
     for row in rows:
@@ -297,9 +335,7 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                 report['resumed'].append(row['id'])
             document = {'language': row['language'], 'channel': row['channel'], 'rules': rules(),
                         'source_status': row['article_status'], 'source_url': row.get('article_source_url') or row['canonical_url'],
-                        'original_units': [{'key': key, 'text': text,
-                                            'numeric_literals': re.findall(r'\d+(?:,\d{3})*(?:\.\d+)?', text)}
-                                           for key, text in units]}
+                        'original_units': [unit_document(key, text) for key, text in units]}
             exhausted = False
             try:
                 while True:
@@ -335,6 +371,10 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                             break
                         chunk.append((key, text))
                         size += len(text)
+                    notes = state.get('rejected_units') or {}
+                    document.pop('previous_problems', None)
+                    if any(key in notes for key, _ in chunk):
+                        document['previous_problems'] = {key: notes[key] for key, _ in chunk if key in notes}
                     # Reserve before calling: timeout/crash/cancelled requests still consume quota.
                     if hasattr(provider, 'prepare_request'):
                         provider.prepare_request(document, [key for key, _ in chunk])
@@ -390,7 +430,10 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                             invalid.append(('ai_numbers_missing', key))
                         elif len(translated) > max(2000, len(source) * 5):
                             invalid.append(('ai_translation_expansion', key))
-                        elif source == translated and key.startswith('block:') and ':text:' in key and len(source) > 100 and not source.startswith('https://'):
+                        elif (key.startswith('block:') and ':text:' in key and untranslated_copy(source, translated)
+                              # A list of names may stay as it is once the model
+                              # has confirmed it in a second, explicit request.
+                              and not (names_only(source) and key in notes)):
                             invalid.append(('ai_paragraph_not_translated', key))
                         else:
                             accepted[key] = translated
@@ -398,6 +441,11 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                     # valid units. A future request asks only for missing keys,
                     # retaining the same complete original article context.
                     state['outputs'].update(accepted)
+                    remaining = {key: note for key, note in notes.items() if key not in accepted}
+                    remaining.update({key: rejection_note(reason, dict(chunk)[key], outputs[key]) for reason, key in invalid})
+                    state['rejected_units'] = remaining
+                    if not remaining:
+                        state.pop('rejected_units')
                     if not invalid:
                         state.pop('retry_after', None)
                         state.pop('error', None)
@@ -431,8 +479,12 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                 except ValueError:
                     rejected = invalid_assembled_keys(row, translation, keys)
                     if rejected:
+                        state['rejected_units'] = {}
                         for key in rejected:
-                            state['outputs'].pop(key, None)
+                            translated = state['outputs'].pop(key, None)
+                            reason = ('ai_numbers_missing' if missing_numbers(dict(units)[key], translated or '')
+                                      else 'block_not_chinese')
+                            state['rejected_units'][key] = rejection_note(reason, dict(units)[key], translated or '')
                     else:
                         state['outputs'] = {}  # Unexpected structural failure, never publish invalid copy.
                     raise
@@ -452,7 +504,8 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
                 reason = str(error) if isinstance(error, ServiceError) else type(error).__name__
                 if getattr(error, 'service_retry_recorded', False):
                     report['status'] = 'service_wait'
-                elif isinstance(error, ServiceError) and error.status in (400, 401, 402, 403, 404):
+                elif isinstance(error, ServiceError) and error.status in (400, 401, 402, 403, 404, 410):
+                    # 410: the provider retired the model; waiting an hour will not bring it back.
                     report['status'] = 'configuration_error'
                     ledger['retry_after'] = (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat()
                 else:
@@ -469,8 +522,8 @@ def run_ai(store, provider, directory=None, ledger_path=None, *, cfg=None, reser
             except Exception as error:
                 state['error'] = str(error)[:120] if isinstance(error, ValueError) else type(error).__name__
                 is_headline = 'headline_order' in row.get('translation_priority', {})
-                delay = (timedelta(minutes=cfg.get('headline_retry_minutes', 30)) if is_headline
-                         else timedelta(hours=cfg['article_retry_hours']))
+                state['rejections'] = state.get('rejections', 0) + 1
+                delay = retry_delay(cfg, state['rejections'], is_headline)
                 state['retry_policy'] = 'headline' if is_headline else 'regular'
                 state['retry_after'] = (datetime.now(timezone.utc) + delay).isoformat()
                 persist(path, state)

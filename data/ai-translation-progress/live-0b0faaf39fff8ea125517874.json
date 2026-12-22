@@ -31,15 +31,41 @@
   },
   "validation_issues": [
     {
-      "reason": "ai_paragraph_not_translated",
-      "key": "block:4:text:0"
+      "reason": "ai_numbers_missing",
+      "key": "block:4:text:0",
+      "source_numbers": [
+        "2"
+      ],
+      "returned_numbers": [],
+      "truncated": false
     },
     {
-      "reason": "ai_paragraph_not_translated",
-      "key": "block:17:text:0"
+      "reason": "ai_numbers_missing",
+      "key": "block:17:text:0",
+      "source_numbers": [
+        "1",
+        "10",
+        "100",
+        "3",
+        "30",
+        "5000"
+      ],
+      "returned_numbers": [
+        "1",
+        "10",
+        "100",
+        "30",
+        "5000"
+      ],
+      "truncated": false
     }
   ],
-  "error": "ai_paragraph_not_translated:block:4:text:0",
+  "error": "ai_numbers_missing:block:4:text:0",
   "retry_policy": "regular",
-  "retry_after": "2026-12-22T12:52:03.882472+00:00"
+  "retry_after": "2026-12-22T22:55:01.424466+00:00",
+  "rejected_units": {
+    "block:4:text:0": "译文缺少这些数字，必须用阿拉伯数字写出：2",
+    "block:17:text:0": "译文缺少这些数字，必须用阿拉伯数字写出：3"
+  },
+  "rejections": 1
 }

@@ -1,6 +1,6 @@
 > T117 第五轮在 PR #38。2026-12-02 东京时间复算 1,174 场，重点展 20、值得一看 81，沿用 60/35。未合并、未上线。见 D122 和 reports/exhibition-comparison.csv。复算加 --compare 可见停用历史事实后分组仍变动 4 场。
 
-> T121 待合并，含 T120。修正译稿数字检查的误判，请求附带算好的中文数量，反复被退的文章递增等待，两路免费 Gemini 遇忙时由 translation-continue.yml 自动接续，旧稿份额先给普通级。上限和费用模式不变，见 D126。合并后先看 data/ai-translation-status.json 的 translated 与 failed 之比，以及 pending_after 是否逐日下降。
+> T120、T121 于 2026-12-22 合并（#42、#43）。上线首轮发现 Cloudflare 备用路的 410 改为配置错误后会让整轮翻译显示失败并发告警邮件，备用路不可用现只记警告。修正译稿数字检查的误判，请求附带算好的中文数量，反复被退的文章递增等待，两路免费 Gemini 遇忙时由 translation-continue.yml 自动接续，旧稿份额先给普通级。上限和费用模式不变，见 D126。合并后先看 data/ai-translation-status.json 的 translated 与 failed 之比，以及 pending_after 是否逐日下降。
 
 > T120 待合并。派发其他工作流时遇到 GitHub 临时错误会重试 4 次，不再让已保存数据的运行显示失败；Cloudflare 返回 410（模型已下线）按配置错误处理。千问模型 2026-11-20 起已弃用，备用路实际停用，换模型待用户决定。另按用户 2026-12-17 同意，免费额度有剩时每天自动续批（continue_while_free_quota_remains），上限不变，见 D124。Cloudflare 定时触发器代码在 cloudflare/trigger/，需用户按其 README 自建令牌并部署才生效，见 D125。
 

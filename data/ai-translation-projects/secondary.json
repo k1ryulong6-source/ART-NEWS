@@ -3,141 +3,40 @@
   "provider": "contextual-api:gemini:gemini-3.5-flash-lite:direct-v1",
   "model": "gemini-3.5-flash-lite",
   "account_mode": "free-project-only",
-  "started_at": "2026-12-22T15:18:58.275702+00:00",
+  "started_at": "2026-12-22T15:28:36.593262+00:00",
   "translated": [
-    "live-16f8e3450ee8af603351784f",
-    "live-9be026462193269113c38e45"
+    "live-b93b0ec6b82e966fbadbdbcc"
   ],
   "failed": [
     {
-      "id": "live-6bee4be878d383861862fcac",
-      "reason": "ai_numbers_missing:block:12:text:0",
+      "id": "live-4ab5b69d030507b68d23a566",
+      "reason": "ai_paragraph_not_translated:block:4:text:0",
       "validation_issues": [
         {
-          "reason": "ai_numbers_missing",
-          "key": "block:12:text:0",
-          "source_numbers": [
-            "1",
-            "11",
-            "1820",
-            "19",
-            "2",
-            "2006",
-            "2018",
-            "3",
-            "50",
-            "82"
-          ],
-          "returned_numbers": [
-            "1",
-            "11",
-            "1820",
-            "19",
-            "2006",
-            "2018",
-            "50",
-            "82"
-          ],
-          "truncated": false
+          "reason": "ai_paragraph_not_translated",
+          "key": "block:4:text:0"
         },
         {
-          "reason": "ai_numbers_missing",
-          "key": "block:20:text:0",
-          "source_numbers": [
-            "2",
-            "26",
-            "9"
-          ],
-          "returned_numbers": [
-            "26",
-            "9"
-          ],
-          "truncated": false
-        },
-        {
-          "reason": "ai_numbers_missing",
-          "key": "block:21:text:0",
-          "source_numbers": [
-            "10",
-            "13",
-            "19",
-            "2"
-          ],
-          "returned_numbers": [
-            "10",
-            "13",
-            "19"
-          ],
-          "truncated": false
+          "reason": "ai_paragraph_not_translated",
+          "key": "block:24:text:0"
         }
       ]
     },
     {
-      "id": "live-867c5441c4d4fd60210501ac",
-      "reason": "ai_numbers_missing:block:8:text:0",
-      "validation_issues": [
-        {
-          "reason": "ai_numbers_missing",
-          "key": "block:8:text:0",
-          "source_numbers": [
-            "11",
-            "12",
-            "14",
-            "15",
-            "16",
-            "18",
-            "2008",
-            "2026",
-            "46",
-            "5",
-            "6",
-            "9"
-          ],
-          "returned_numbers": [
-            "11",
-            "12",
-            "15",
-            "16",
-            "18",
-            "2008",
-            "2009",
-            "2014",
-            "2026",
-            "46",
-            "5",
-            "6"
-          ],
-          "truncated": false
-        }
-      ]
-    },
-    {
-      "id": "live-dbdf35acef1e53284b2718bb",
-      "reason": "ai_numbers_missing:block:5:text:0",
-      "validation_issues": [
-        {
-          "reason": "ai_numbers_missing",
-          "key": "block:5:text:0",
-          "source_numbers": [
-            "12"
-          ],
-          "returned_numbers": [],
-          "truncated": false
-        }
-      ]
+      "id": "live-3a35b8d90419a307d2208d1b",
+      "reason": "block_not_chinese",
+      "validation_issues": []
     }
   ],
-  "deferred": [],
-  "resumed": [
-    "live-867c5441c4d4fd60210501ac",
-    "live-9be026462193269113c38e45",
-    "live-dbdf35acef1e53284b2718bb",
-    "live-0b0faaf39fff8ea125517874"
+  "deferred": [
+    "live-6bee4be878d383861862fcac",
+    "live-dbdf35acef1e53284b2718bb"
   ],
+  "resumed": [],
   "stale": [],
-  "requests": 8,
-  "input_tokens": 28979,
-  "output_tokens": 4773,
+  "requests": 7,
+  "input_tokens": 19160,
+  "output_tokens": 8285,
   "service_retry_policy": "bounded-exponential-v1",
   "inline_service_retries": 2,
   "service_failures": [
@@ -147,8 +46,24 @@
       "delay_seconds": 75,
       "server_retry_seconds": 0,
       "error": "ai_http_503",
-      "failed_at": "2026-12-22T15:19:42.055592+00:00",
-      "retry_after": "2026-12-22T15:20:57.055592+00:00",
+      "failed_at": "2026-12-22T15:29:21.339956+00:00",
+      "retry_after": "2026-12-22T15:30:36.339956+00:00",
+      "provider_error": {
+        "http_status": 503,
+        "category": "capacity_unavailable",
+        "api_status": "UNAVAILABLE",
+        "message_evidence": "high demand"
+      },
+      "inline_retry": true
+    },
+    {
+      "policy": "bounded-exponential-v1",
+      "consecutive_failures": 1,
+      "delay_seconds": 75,
+      "server_retry_seconds": 0,
+      "error": "ai_http_503",
+      "failed_at": "2026-12-22T15:32:11.949990+00:00",
+      "retry_after": "2026-12-22T15:33:26.949990+00:00",
       "provider_error": {
         "http_status": 503,
         "category": "capacity_unavailable",
@@ -163,24 +78,8 @@
       "delay_seconds": 122,
       "server_retry_seconds": 0,
       "error": "ai_http_503",
-      "failed_at": "2026-12-22T15:21:14.154893+00:00",
-      "retry_after": "2026-12-22T15:23:16.154893+00:00",
-      "provider_error": {
-        "http_status": 503,
-        "category": "capacity_unavailable",
-        "api_status": "UNAVAILABLE",
-        "message_evidence": "high demand"
-      },
-      "inline_retry": true
-    },
-    {
-      "policy": "bounded-exponential-v1",
-      "consecutive_failures": 1,
-      "delay_seconds": 75,
-      "server_retry_seconds": 0,
-      "error": "ai_http_503",
-      "failed_at": "2026-12-22T15:25:01.038053+00:00",
-      "retry_after": "2026-12-22T15:26:16.038053+00:00",
+      "failed_at": "2026-12-22T15:33:46.773941+00:00",
+      "retry_after": "2026-12-22T15:35:48.773941+00:00",
       "provider_error": {
         "http_status": 503,
         "category": "capacity_unavailable",
@@ -190,7 +89,7 @@
       "inline_retry": false
     }
   ],
-  "pending_before": 2068,
+  "pending_before": 2067,
   "error_detail": {
     "http_status": 503,
     "category": "capacity_unavailable",
@@ -198,21 +97,21 @@
     "message_evidence": "high demand"
   },
   "error": "ai_http_503",
-  "retry_after": "2026-12-22T15:26:16.038053+00:00",
+  "retry_after": "2026-12-22T15:35:48.773941+00:00",
   "pending_after": 2066,
-  "finished_at": "2026-12-22T15:25:03.287510+00:00",
-  "seconds": 365.01,
-  "requests_today": 15,
+  "finished_at": "2026-12-22T15:33:48.971722+00:00",
+  "seconds": 312.38,
+  "requests_today": 22,
   "daily_request_limit": 500,
-  "unknown_usage_requests_today": 8,
+  "unknown_usage_requests_today": 11,
   "service_retry": {
     "policy": "bounded-exponential-v1",
-    "consecutive_failures": 1,
-    "delay_seconds": 75,
+    "consecutive_failures": 2,
+    "delay_seconds": 122,
     "server_retry_seconds": 0,
     "error": "ai_http_503",
-    "failed_at": "2026-12-22T15:25:01.038053+00:00",
-    "retry_after": "2026-12-22T15:26:16.038053+00:00",
+    "failed_at": "2026-12-22T15:33:46.773941+00:00",
+    "retry_after": "2026-12-22T15:35:48.773941+00:00",
     "provider_error": {
       "http_status": 503,
       "category": "capacity_unavailable",

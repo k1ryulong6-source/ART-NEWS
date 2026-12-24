@@ -36,7 +36,7 @@ jobs:
           READING_PAGE_LIMIT: '20'
           ARTICLE_PAGE_LIMIT: '60'
           EDITORIAL_PROVIDER: 'chatgpt-task'
-      - run: python scripts/import_daily_translations.py
+      - run: python scripts/import_daily_translations.py --keep-going
       - run: python scripts/export_snapshot.py
       - run: python scripts/record_collection_metrics.py
       - run: python scripts/audit_data.py --output data/quality.json --strict

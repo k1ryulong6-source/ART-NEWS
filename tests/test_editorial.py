@@ -148,6 +148,14 @@ class NumbersPreservedTests(unittest.TestCase):
                 ('油彩12点、水彩3点', '油画12幅、水彩3幅'), ('2.3m copies', '230万册')):
             self.assertEqual(missing_numbers(source, translated), [], source)
 
+    def test_set_phrases_carry_one_and_the_world_wars(self):
+        from backend.editorial import numbers_preserved
+        for source, translated in (('5点のうちの1点にすぎない', '只是5件作品之一'), ('史上最高額の絵画の1つ', '史上最贵的绘画之一'),
+                                   ('第2次世界大戦中に没収', '二战期间被没收'), ("Peter Berg's WW2 drama", '彼得·伯格的二战剧情片')):
+            self.assertTrue(numbers_preserved(source, translated), source)
+        for source, translated in (('1 film', '几部电影'), ('2 films', '电影之一'), ('第2次世界大戦', '一战期间'), ('2 soldiers', '二战士兵')):
+            self.assertFalse(numbers_preserved(source, translated), source)
+
     def test_wrong_magnitudes_are_still_rejected(self):
         from backend.editorial import numbers_preserved
         for source, translated in (

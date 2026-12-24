@@ -129,6 +129,22 @@ def separate_parts(text):
     return parts
 
 
+# "絵画の1つ" -> "绘画之一"; "第2次世界大戦" and "WW2" -> "二战".
+WORLD_WAR = (('1', '一'), ('2', '二'))
+
+
+def conventional_wording(value, source, translated):
+    """Set phrases that carry a source number without printing it."""
+    if value == '1' and '之一' in translated:
+        return True
+    for number, word in WORLD_WAR:
+        if (value == number
+                and re.search(rf'第\s*{number}\s*次世界大[戦战]|\bWW\s?{number}\b|\bWorld War {number}\b', source, re.I)
+                and re.search(rf'{word}战|第{word}次世界大战', translated)):
+            return True
+    return False
+
+
 def alternative_readings(source):
     """Other correct ways to read a source number that numbers() cannot see on its own.
 
@@ -217,6 +233,8 @@ def missing_numbers(source, translated):
         if value in decades and re.search(r'(?<!\d)' + value[2:] + r'年代', translated):
             continue
         if any(required <= returned for required in readings.get(value, ())):
+            continue
+        if conventional_wording(value, source, translated):
             continue
         small = int(value) if value.isdigit() and 1 <= int(value) <= 10 else None
         chinese_digits = '一二两三四五六七八九十百千万亿零〇'

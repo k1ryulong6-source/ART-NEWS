@@ -42,6 +42,38 @@ class DailyTranslationTests(unittest.TestCase):
         self.pack['review']['approved']=True;self.pack['translation']['blocks']=[];self.write();self.assertTrue(import_packs(self.store,self.directory)['invalid'])
         self.assertIsNone(self.store.dataset('live')['content'][0]['editorial_blocks_json'])
 
+    def test_stricter_rules_never_rejudge_the_pack_readers_already_have(self):
+        from unittest.mock import patch
+        self.write();import_packs(self.store,self.directory)
+        with patch('backend.daily_translation.checked_result',side_effect=ValueError('paragraph_numbers_missing')), \
+             patch('backend.daily_translation.headline_ready',return_value=False):
+            report=import_packs(self.store,self.directory)
+            self.assertEqual((report['unchanged'],report['invalid']),([self.row['id']],[]))
+            # An edited pack is new work and still has to pass.
+            self.pack['translation']['excerpt_zh']='电影节简介。';self.write()
+            self.assertEqual(len(import_packs(self.store,self.directory)['invalid']),1)
+
+    def test_every_saved_pack_of_the_public_snapshot_still_passes_the_current_rules(self):
+        # Changing a check without running it on the saved packs stopped the
+        # news collection for two days in December 2026.
+        from backend.editorial import checked_result
+        from backend.snapshot_files import read_snapshot
+        from backend.storage import ROOT
+        rows={row['id']:row for row in read_snapshot(ROOT/'data/live.json')['content']}
+        checked=0
+        for path in sorted((ROOT/'data/translations').glob('live-*.json')):
+            pack=json.loads(path.read_text());row=rows.get(pack['id'])
+            if not row or not row.get('article_blocks_json') or pack['source_hash']!=row['article_hash']: continue
+            with self.subTest(pack=path.name): checked_result(row,pack['translation'])
+            checked+=1
+        self.assertGreater(checked,0)
+
+    def test_only_the_collection_goes_on_past_an_unusable_pack(self):
+        from backend.storage import ROOT
+        workflows=ROOT/'.github/workflows'
+        self.assertIn('import_daily_translations.py --keep-going',(workflows/'refresh.yml').read_text())
+        self.assertNotIn('--keep-going',(workflows/'translations.yml').read_text())
+
     def test_queue_retains_all_source_inputs_but_removes_published_from_pending(self):
         snapshot=self.store.dataset('live');result=prepare_queue(snapshot,self.root/'public');self.assertEqual(result['pending'],1)
         input_file=self.root/'public/translation-input'/(self.row['id']+'.json')

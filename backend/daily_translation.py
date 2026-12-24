@@ -13,6 +13,22 @@ from .priority import rank_snapshot, priority_key, policy, translation_batch
 PROVIDER = 'chatgpt-direct:context-review-v1'
 
 
+def published_from(row, pack, digest):
+    """This exact pack is already the complete public copy of this exact source."""
+    if row.get('editorial_status') not in ('reviewed', 'translated'):
+        return False
+    try:
+        if json.loads(row.get('editorial_review_json') or '{}').get('pack_hash') != digest:
+            return False
+        saved = json.loads(row.get('editorial_blocks_json') or '[]')
+        fields = ['caption' if block['type'] == 'image' else 'text' for block in saved]
+        authored = pack['translation']['blocks']
+        return bool(saved) and len(saved) == len(authored) and all(
+            block.get(field) == item.get(field) for field, block, item in zip(fields, saved, authored))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def import_packs(store, directory=None):
     directory = Path(directory or ROOT / 'data/translations')
     with store.connect() as db:
@@ -31,6 +47,11 @@ def import_packs(store, directory=None):
             if pack.get('source_hash') != row['article_hash'] or pack.get('source_title') != row['title_original']:
                 report['stale'].append(id); continue
             if row['language'] == 'zh': raise ValueError('source_already_chinese')
+            digest = hashlib.sha256(json.dumps(pack, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            # Rules may tighten after publication. That never re-judges a copy
+            # readers already have, and never blocks the next collection.
+            if published_from(row, pack, digest):
+                report['unchanged'].append(id); continue
             checked_result(row, pack.get('translation'))
             review = pack.get('review')
             direct = pack.get('quality_mode') == 'direct-ai'
@@ -38,7 +59,6 @@ def import_packs(store, directory=None):
                 raise ValueError('bilingual_review_not_approved')
             if pack.get('execution') not in ('interactive', 'scheduled'):
                 raise ValueError('invalid_ai_provenance')
-            digest = hashlib.sha256(json.dumps(pack, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             # An API batch may finish after a session pack was authored. Keep
             # its valid full copy and provenance instead of importing a duplicate.
             if headline_ready(row):

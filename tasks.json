@@ -3293,13 +3293,15 @@
       "title": "降低译稿误退、遇忙自动接续，让待译积压下降",
       "status": "doing",
       "owner": "Claude",
-      "updated_at": "2026-12-22",
+      "updated_at": "2026-12-24",
       "depends_on": [],
       "scope": [
         "backend/editorial.py：数字检查按数值比较，识别来源语种的数量级、千分位、小数、区间、日期和时刻；未译判断放行纯专名段落",
         "backend/ai_translation.py：请求附 number_conversions 与 previous_problems；连续被退按次数递增等待",
         "backend/ai_pool.py、autotranslate.yml、translation-continue.yml、scripts/continue_translation.sh：两路免费 Gemini 都遇 503 时，在数据写锁外等退避结束再启动一批；有采集等数据任务等待时让路",
-        "backend/priority.py：旧稿份额先给普通级以上，资料级每批固定 1 篇"
+        "backend/priority.py：旧稿份额先给普通级以上，资料级每批固定 1 篇",
+        "backend/daily_translation.py、import_daily_translations.py、refresh.yml：已公开的译稿包不重新审查；采集遇到不合格译稿包只记警告（D127）",
+        "continue_translation.sh、translation-continue.yml：采集在跑时在锁外等候，不丢掉续批（D127）"
       ],
       "acceptance": [
         "合并后一周内 failed 与 translated 之比明显低于合并前的 1.7",
@@ -3311,7 +3313,8 @@
         "最近 100 轮：3,077 次请求，译成 873 篇，退回 1,501 次，503 共 301 次。",
         "606 条已保存的缺数字记录中 291 条按数值复核为一致；314 篇中 106 篇不再有任何问题。",
         "对 96,201 段已发布译文复查，新规则仅多退 17 段。",
-        "未合并、未上线。"
+        "#43、#44 于 2026-12-22 合并。至 12-24 08:49 UTC 待译 4,136 降到 3,308，期间采集失败、没有新文章；最近 100 轮译成 758、退回 287，比值 0.38（原 1.7）；12-22、12-23 两路请求 460+458、498+481。",
+        "D126 误退一份已发布译稿包，refresh.yml 自 12-22 15:52 UTC 起 7 次失败；D127 的修正待合并。本机用 12-24 快照试跑导入至静态构建各步通过，译稿包 0 份不合格。"
       ]
     },
     {

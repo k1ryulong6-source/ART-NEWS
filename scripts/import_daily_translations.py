@@ -11,6 +11,8 @@ from backend.cloudflare_translation import restore_completed
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--report', type=Path)
+parser.add_argument('--keep-going', action='store_true',
+                    help='Collection: report an unusable pack as a warning, never hold back the news')
 args = parser.parse_args()
 store = Store(os.getenv('CULTURE_DESK_DB', ROOT / 'runtime/culture-desk.db'))
 store.restore_public_snapshot(ROOT / 'data/live.json')
@@ -20,5 +22,7 @@ report['imported'] = list(dict.fromkeys(report['imported'] + cloudflare['restore
 report['recovered_cloudflare'] = cloudflare
 print(json.dumps(report, ensure_ascii=False, indent=2))
 if args.report: args.report.write_text(json.dumps(report, ensure_ascii=False))
-if report['invalid']:
+for item in report['invalid']:
+    print('::warning::Translation pack not imported: ' + item['file'] + ' ' + item['reason'])
+if report['invalid'] and not args.keep_going:
     raise SystemExit(1)

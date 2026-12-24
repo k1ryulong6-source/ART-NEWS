@@ -17,7 +17,7 @@ concurrency:
 jobs:
   continue:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,4 +32,4 @@ jobs:
           [ "$WAIT_SECONDS" -ge 60 ] || WAIT_SECONDS=60
           [ "$WAIT_SECONDS" -le 1800 ] || WAIT_SECONDS=1800
           sleep "$WAIT_SECONDS"
-          bash scripts/continue_translation.sh
+          bash scripts/continue_translation.sh --patient

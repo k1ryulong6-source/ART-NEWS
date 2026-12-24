@@ -492,11 +492,11 @@
       "unknown_usage_requests": 92
     },
     "2026-12-24": {
-      "requests": 196,
-      "input_tokens": 693278,
-      "output_tokens": 208392,
-      "reserved_requests": 40,
-      "unknown_usage_requests": 44
+      "requests": 198,
+      "input_tokens": 699336,
+      "output_tokens": 209927,
+      "reserved_requests": 38,
+      "unknown_usage_requests": 45
     }
   },
   "reservations": {
@@ -8135,7 +8135,7 @@
     "51638018832:1": {
       "day": "2026-12-24",
       "allocated": 40,
-      "remaining": 40,
+      "remaining": 38,
       "status": "reserved"
     }
   },
@@ -8146,5 +8146,23 @@
     "api_status": "UNAVAILABLE",
     "message_evidence": "high demand",
     "occurred_at": "2026-12-24T17:17:13.279112+00:00"
-  }
+  },
+  "service_retry": {
+    "policy": "bounded-exponential-v1",
+    "consecutive_failures": 1,
+    "delay_seconds": 75,
+    "server_retry_seconds": 0,
+    "error": "ai_http_503",
+    "failed_at": "2026-12-24T17:52:10.188176+00:00",
+    "retry_after": "2026-12-24T17:53:25.188176+00:00",
+    "provider_error": {
+      "http_status": 503,
+      "category": "capacity_unavailable",
+      "api_status": "UNAVAILABLE",
+      "message_evidence": "high demand"
+    }
+  },
+  "retry_after": "2026-12-24T17:53:25.188176+00:00",
+  "retry_status": "service_wait",
+  "retry_error": "ai_http_503"
 }

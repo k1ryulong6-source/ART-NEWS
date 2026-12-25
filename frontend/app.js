@@ -343,7 +343,7 @@
   }
   let lastSpot = '';
   function exhibitionPage() {
-    return heading('展览') + notice() + (exhibitions?.view(dataset, preferences) || '<p>展览目录暂时无法载入。</p>');
+    return heading(exhibitions?.venueMode() ? '关注场馆' : '展览') + notice() + (exhibitions?.view(dataset, preferences) || '<p>展览目录暂时无法载入。</p>');
   }
   function loadArchive() {
     if (server || archiveLoaded) return Promise.resolve(true);
@@ -386,8 +386,9 @@
     const searchingExhibitions = exhibitions && isExhibition(state.view);
     const query = searchingExhibitions ? exhibitions.searchQuery() : state.query;
     if (searchInput.value !== query) searchInput.value = query;
-    searchInput.placeholder = searchingExhibitions ? '检索展览' : '检索';
-    searchInput.setAttribute('aria-label', searchingExhibitions ? '搜索展名、场馆' : '搜索资讯');
+    const findingVenue = searchingExhibitions && exhibitions.venueMode();
+    searchInput.placeholder = findingVenue ? '检索场馆' : searchingExhibitions ? '检索展览' : '检索';
+    searchInput.setAttribute('aria-label', findingVenue ? '搜索场馆名或别名' : searchingExhibitions ? '搜索展名、场馆' : '搜索资讯');
     $('edition-note').textContent = state.mode === 'demo' ? '所有示例均为虚构。' : '原文与 AI 译文分开标注；配图注明来源。';
     const views = { today, explore, exhibitions: exhibitionPage, exhibition: () => exhibitions?.inlineReader(state.exhibitionId, dataset, state.readerTab) || '<p>展览暂时无法载入。</p>', calendar, 'calendar-detail': () => eventDetail?.html || '<p>日历暂时无法载入。</p>', bookmarks: bookmarkPage, settings, coverage: coveragePage, attention: attentionPage, reader: readerPage };
     $('main').innerHTML = needsArchive ? (archiveFailed

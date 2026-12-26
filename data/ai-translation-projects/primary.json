@@ -1,28 +1,74 @@
 {
-  "status": "run_limit",
+  "status": "quota_wait",
   "provider": "contextual-api:gemini:gemini-3.5-flash-lite:direct-v1",
   "model": "gemini-3.5-flash-lite",
   "account_mode": "free-project-only",
-  "started_at": "2026-12-26T14:17:28.550412+00:00",
+  "started_at": "2026-12-26T14:27:52.307288+00:00",
   "translated": [
-    "live-e4b52893b79d87ac8f90a6ef",
-    "live-28208b0fb0f99a69761f2fc2",
-    "live-9daafb8223392b8a295dac72",
-    "live-bff86d91206e169a3e4dd486",
-    "live-9d6497a33010cbf6fb53d793",
-    "live-94ba862d0541388c9ab9d91d",
-    "live-5eabffc0caec031f84a44b7a",
-    "live-9d58c60cee729cd85d2e1aca",
-    "live-c3290c4861121f3ebbf0d5d9",
-    "live-3ec728d78e9b66f6aa1ec241",
-    "live-7ed5803efa53a53134d86868",
-    "live-2e2feb8bc2ce9b334d11813c",
-    "live-96b1e37bf29523ea6b5f0e22",
-    "live-3f316f8073e5d5906e892b13",
-    "live-b9d80d71020b71de6f8913b1",
-    "live-a00fab96e6a17069e543834d"
+    "live-4d9500662f87b3ca3e7fdaad",
+    "live-83a511f2b8c9736a5fe8de09",
+    "live-0538aed74c39a048d8502bab",
+    "live-f6fe47dff70b67f4d60cc789",
+    "live-a77accea888689640f1f2fbe",
+    "live-c0f937918b0b4b2ccabe1349",
+    "live-fe2bf9c0a189c482c3eea7e3"
   ],
-  "failed": [],
+  "failed": [
+    {
+      "id": "live-ec92fd490bde2f92ebd0e34b",
+      "reason": "ai_numbers_missing:block:1:text:0",
+      "validation_issues": [
+        {
+          "reason": "ai_numbers_missing",
+          "key": "block:1:text:0",
+          "source_numbers": [
+            "10",
+            "11",
+            "13021",
+            "17740000",
+            "245309",
+            "29234",
+            "372671",
+            "42460",
+            "42647",
+            "5"
+          ],
+          "returned_numbers": [
+            "10",
+            "11",
+            "13021",
+            "17740000",
+            "245309",
+            "29234",
+            "37.2671",
+            "42460",
+            "42647",
+            "5"
+          ],
+          "truncated": false
+        }
+      ]
+    },
+    {
+      "id": "live-af3e002f4756678c9c7261c7",
+      "reason": "ai_numbers_missing:excerpt:0",
+      "validation_issues": [
+        {
+          "reason": "ai_numbers_missing",
+          "key": "excerpt:0",
+          "source_numbers": [
+            "14",
+            "4"
+          ],
+          "returned_numbers": [
+            "12",
+            "4"
+          ],
+          "truncated": false
+        }
+      ]
+    }
+  ],
   "deferred": [
     "live-f2c55b83ccfea3c6d7ec6c13",
     "live-ad9020915fcc27bba0eded0e",
@@ -100,11 +146,11 @@
     "live-ab677504ea8913ceb6799297",
     "live-e1a8163ec0b06eeebf671ce1",
     "live-1ad57e012b1e54963c4536ad",
-    "live-a2da57a45273e6d3cf7980c7",
-    "live-e81b38793dca148242409369",
+    "live-ca57aaa57b285fd300bca319",
     "live-f369b1f43ac8ee0e24cf8bf3",
     "live-e256b5fb8f27090728f0fa9b",
-    "live-698a6d80ae25854e14720ec0",
+    "live-45533a1ff6247c28777aeb85",
+    "live-f5d2aec715f02b5d513195d8",
     "live-1e0fb5d0bcd2159109b7f28f",
     "live-c28b91fc2080d4daf627ad49",
     "live-373ad4b2e254fb31a3c6f76c",
@@ -120,26 +166,34 @@
     "live-1ab4e3c0c189263dd257011d",
     "live-16d92aed037b121a33b4bfac",
     "live-6a5f0481a7ba5cf97b5d8266",
-    "live-d2c3954f930f342308c39427",
-    "live-4ac4edd19b95d6b2fb9d651f"
+    "live-4ac4edd19b95d6b2fb9d651f",
+    "live-d2c3954f930f342308c39427"
   ],
   "resumed": [
-    "live-bff86d91206e169a3e4dd486"
+    "live-a77accea888689640f1f2fbe"
   ],
   "stale": [],
-  "requests": 25,
-  "input_tokens": 91232,
-  "output_tokens": 25562,
+  "requests": 19,
+  "input_tokens": 97109,
+  "output_tokens": 26904,
   "service_retry_policy": "bounded-exponential-v1",
   "inline_service_retries": 0,
   "service_failures": [],
-  "pending_before": 1241,
-  "pending_after": 1225,
-  "finished_at": "2026-12-26T14:25:38.591157+00:00",
-  "seconds": 490.04,
-  "requests_today": 426,
+  "pending_before": 1226,
+  "error_detail": {
+    "http_status": 429,
+    "category": "quota_exceeded",
+    "api_status": "RESOURCE_EXHAUSTED",
+    "message_evidence": "exceeded your current quota"
+  },
+  "error": "ai_http_429",
+  "retry_after": "2026-12-26T15:34:21.297972+00:00",
+  "pending_after": 1219,
+  "finished_at": "2026-12-26T14:34:21.310761+00:00",
+  "seconds": 389.0,
+  "requests_today": 445,
   "daily_request_limit": 500,
-  "unknown_usage_requests_today": 44,
+  "unknown_usage_requests_today": 45,
   "id": "primary",
   "configured": true
 }

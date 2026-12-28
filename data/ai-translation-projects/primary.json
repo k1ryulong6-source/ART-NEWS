@@ -1,28 +1,119 @@
 {
-  "status": "daily_limit",
+  "status": "service_wait",
   "provider": "contextual-api:gemini:gemini-3.5-flash-lite:direct-v1",
   "model": "gemini-3.5-flash-lite",
   "account_mode": "free-project-only",
-  "started_at": "2026-12-28T06:32:54.351860+00:00",
+  "started_at": "2026-12-28T10:19:05.414982+00:00",
   "translated": [],
   "failed": [],
-  "deferred": [],
+  "deferred": [
+    "live-90386f6adf9c230eef693949",
+    "live-3b584a825e88dee8a81ba9b0",
+    "live-9c40dfe123f31114985ed018",
+    "live-3d690edf682ce576cd3a5cfd",
+    "live-3ead20c599efd24310b68ffa",
+    "live-f40fe4f170a0b412263d1bdc",
+    "live-205a0d8e95032657dc39c38a",
+    "live-521311c7d0144058a80de1a7",
+    "live-3477594f616d6732995484b2",
+    "live-b0198aa559b8e2270f4174a0",
+    "live-3038b1bb1de42ee8ce61c1e0",
+    "live-fd2c6c4b6b322b31551703bd",
+    "live-2dbd97c99057c235176d57a9",
+    "live-b779dec64cb20b8b3e21b6e3",
+    "live-a98cbb7f78c197d98e2e0fda",
+    "live-f1e0ce66b1bf0486bbafbdf5",
+    "live-db4f6e51972e1100ecc7a9d6",
+    "live-9987fac3c95ee7cd6068e34c",
+    "live-867c5441c4d4fd60210501ac"
+  ],
   "resumed": [],
   "stale": [],
-  "requests": 0,
+  "requests": 3,
   "input_tokens": 0,
   "output_tokens": 0,
   "service_retry_policy": "bounded-exponential-v1",
-  "inline_service_retries": 0,
-  "service_failures": [],
-  "pending_before": 0,
-  "pending_after": 0,
-  "finished_at": "2026-12-28T06:33:02.126312+00:00",
-  "seconds": 7.77,
-  "requests_today": 500,
+  "inline_service_retries": 2,
+  "service_failures": [
+    {
+      "policy": "bounded-exponential-v1",
+      "consecutive_failures": 1,
+      "delay_seconds": 72,
+      "server_retry_seconds": 0,
+      "error": "ai_http_503",
+      "failed_at": "2026-12-28T10:19:24.487637+00:00",
+      "retry_after": "2026-12-28T10:20:36.487637+00:00",
+      "provider_error": {
+        "http_status": 503,
+        "category": "capacity_unavailable",
+        "api_status": "UNAVAILABLE",
+        "message_evidence": "high demand"
+      },
+      "inline_retry": true
+    },
+    {
+      "policy": "bounded-exponential-v1",
+      "consecutive_failures": 2,
+      "delay_seconds": 126,
+      "server_retry_seconds": 0,
+      "error": "ai_http_503",
+      "failed_at": "2026-12-28T10:20:52.647410+00:00",
+      "retry_after": "2026-12-28T10:22:58.647410+00:00",
+      "provider_error": {
+        "http_status": 503,
+        "category": "capacity_unavailable",
+        "api_status": "UNAVAILABLE",
+        "message_evidence": "high demand"
+      },
+      "inline_retry": true
+    },
+    {
+      "policy": "bounded-exponential-v1",
+      "consecutive_failures": 3,
+      "delay_seconds": 253,
+      "server_retry_seconds": 0,
+      "error": "ai_http_503",
+      "failed_at": "2026-12-28T10:23:16.143986+00:00",
+      "retry_after": "2026-12-28T10:27:29.143986+00:00",
+      "provider_error": {
+        "http_status": 503,
+        "category": "capacity_unavailable",
+        "api_status": "UNAVAILABLE",
+        "message_evidence": "high demand"
+      },
+      "inline_retry": false
+    }
+  ],
+  "pending_before": 750,
+  "error_detail": {
+    "http_status": 503,
+    "category": "capacity_unavailable",
+    "api_status": "UNAVAILABLE",
+    "message_evidence": "high demand"
+  },
+  "error": "ai_http_503",
+  "retry_after": "2026-12-28T10:27:29.143986+00:00",
+  "pending_after": 750,
+  "finished_at": "2026-12-28T10:23:16.163218+00:00",
+  "seconds": 250.75,
+  "requests_today": 3,
   "daily_request_limit": 500,
-  "unknown_usage_requests_today": 92,
-  "retry_after": "2026-12-28T08:15:00+00:00",
+  "unknown_usage_requests_today": 3,
+  "service_retry": {
+    "policy": "bounded-exponential-v1",
+    "consecutive_failures": 3,
+    "delay_seconds": 253,
+    "server_retry_seconds": 0,
+    "error": "ai_http_503",
+    "failed_at": "2026-12-28T10:23:16.143986+00:00",
+    "retry_after": "2026-12-28T10:27:29.143986+00:00",
+    "provider_error": {
+      "http_status": 503,
+      "category": "capacity_unavailable",
+      "api_status": "UNAVAILABLE",
+      "message_evidence": "high demand"
+    }
+  },
   "id": "primary",
   "configured": true
 }

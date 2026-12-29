@@ -1,10 +1,13 @@
 {
-  "status": "service_wait",
+  "status": "quota_wait",
   "provider": "contextual-api:gemini:gemini-3.5-flash-lite:direct-v1",
   "model": "gemini-3.5-flash-lite",
   "account_mode": "free-project-only",
-  "started_at": "2026-12-29T00:05:18.635154+00:00",
-  "translated": [],
+  "started_at": "2026-12-29T00:16:24.266409+00:00",
+  "translated": [
+    "live-c65709d7e664702c30f6e20f",
+    "live-ac4921c707222bc2b3639258"
+  ],
   "failed": [],
   "deferred": [
     "live-a3cf61bdfa5d6172438400b3",
@@ -103,66 +106,32 @@
     "live-47c0633fe3a5f56644fcfa73",
     "live-8dd7dfa740e746b61dbde841",
     "live-a446c44efc0ae05a31d1173d",
-    "live-4ac4edd19b95d6b2fb9d651f",
-    "live-d2c3954f930f342308c39427"
+    "live-d2c3954f930f342308c39427",
+    "live-4ac4edd19b95d6b2fb9d651f"
   ],
-  "resumed": [
-    "live-9ebd990b8b9fa2ee9705cb06"
-  ],
+  "resumed": [],
   "stale": [],
-  "requests": 1,
-  "input_tokens": 0,
-  "output_tokens": 0,
+  "requests": 7,
+  "input_tokens": 32583,
+  "output_tokens": 8704,
   "service_retry_policy": "bounded-exponential-v1",
   "inline_service_retries": 0,
-  "service_failures": [
-    {
-      "policy": "bounded-exponential-v1",
-      "consecutive_failures": 4,
-      "delay_seconds": 492,
-      "server_retry_seconds": 0,
-      "error": "ai_http_503",
-      "failed_at": "2026-12-29T00:05:34.734311+00:00",
-      "retry_after": "2026-12-29T00:13:46.734311+00:00",
-      "provider_error": {
-        "http_status": 503,
-        "category": "capacity_unavailable",
-        "api_status": "UNAVAILABLE",
-        "message_evidence": "high demand"
-      },
-      "inline_retry": false
-    }
-  ],
-  "pending_before": 982,
+  "service_failures": [],
+  "pending_before": 980,
   "error_detail": {
-    "http_status": 503,
-    "category": "capacity_unavailable",
-    "api_status": "UNAVAILABLE",
-    "message_evidence": "high demand"
+    "http_status": 429,
+    "category": "quota_exceeded",
+    "api_status": "RESOURCE_EXHAUSTED",
+    "message_evidence": "exceeded your current quota"
   },
-  "error": "ai_http_503",
-  "retry_after": "2026-12-29T00:13:46.734311+00:00",
-  "pending_after": 982,
-  "finished_at": "2026-12-29T00:05:34.756476+00:00",
-  "seconds": 16.12,
-  "requests_today": 471,
+  "error": "ai_http_429",
+  "retry_after": "2026-12-29T01:18:35.449396+00:00",
+  "pending_after": 978,
+  "finished_at": "2026-12-29T00:18:35.458282+00:00",
+  "seconds": 131.19,
+  "requests_today": 478,
   "daily_request_limit": 500,
-  "unknown_usage_requests_today": 88,
-  "service_retry": {
-    "policy": "bounded-exponential-v1",
-    "consecutive_failures": 4,
-    "delay_seconds": 492,
-    "server_retry_seconds": 0,
-    "error": "ai_http_503",
-    "failed_at": "2026-12-29T00:05:34.734311+00:00",
-    "retry_after": "2026-12-29T00:13:46.734311+00:00",
-    "provider_error": {
-      "http_status": 503,
-      "category": "capacity_unavailable",
-      "api_status": "UNAVAILABLE",
-      "message_evidence": "high demand"
-    }
-  },
+  "unknown_usage_requests_today": 89,
   "id": "secondary",
   "configured": true
 }

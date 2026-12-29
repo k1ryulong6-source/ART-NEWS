@@ -527,11 +527,11 @@
       "unknown_usage_requests": 92
     },
     "2026-12-28": {
-      "requests": 469,
-      "input_tokens": 1479814,
-      "output_tokens": 408331,
-      "reserved_requests": 31,
-      "unknown_usage_requests": 85
+      "requests": 473,
+      "input_tokens": 1496800,
+      "output_tokens": 413224,
+      "reserved_requests": 0,
+      "unknown_usage_requests": 86
     }
   },
   "reservations": {
@@ -9919,8 +9919,9 @@
     "52421217035:1": {
       "day": "2026-12-28",
       "allocated": 31,
-      "remaining": 31,
-      "status": "reserved"
+      "remaining": 0,
+      "status": "closed",
+      "actual_requests": 4
     }
   },
   "configuration_repair": {
@@ -9932,10 +9933,13 @@
   },
   "last_service_recovery_at": "2026-12-29T00:53:34.728700+00:00",
   "last_api_error": {
-    "http_status": 503,
-    "category": "capacity_unavailable",
-    "api_status": "UNAVAILABLE",
-    "message_evidence": "high demand",
-    "occurred_at": "2026-12-29T00:33:03.247104+00:00"
-  }
+    "http_status": 429,
+    "category": "quota_exceeded",
+    "api_status": "RESOURCE_EXHAUSTED",
+    "message_evidence": "exceeded your current quota",
+    "occurred_at": "2026-12-29T01:00:45.540776+00:00"
+  },
+  "retry_after": "2026-12-29T02:00:45.540753+00:00",
+  "retry_status": "quota_wait",
+  "retry_error": "ai_http_429"
 }

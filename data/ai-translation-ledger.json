@@ -541,11 +541,11 @@
       "unknown_usage_requests": 110
     },
     "2026-12-30": {
-      "requests": 300,
-      "input_tokens": 677309,
-      "output_tokens": 171236,
-      "reserved_requests": 37,
-      "unknown_usage_requests": 136
+      "requests": 303,
+      "input_tokens": 684141,
+      "output_tokens": 174343,
+      "reserved_requests": 0,
+      "unknown_usage_requests": 137
     }
   },
   "reservations": {
@@ -10920,8 +10920,9 @@
     "52825032621:1": {
       "day": "2026-12-30",
       "allocated": 40,
-      "remaining": 37,
-      "status": "reserved"
+      "remaining": 0,
+      "status": "closed",
+      "actual_requests": 6
     }
   },
   "configuration_repair": {
@@ -10931,22 +10932,22 @@
     "reason": "Actual Google 404: old model no longer available to new users; recommended 3.5 has Free Tier. Clear only this stale configuration backoff, preserve all requests/tokens/reservations.",
     "cleared_retry_after": "2026-10-15T00:02:01.690921+00:00"
   },
-  "last_service_recovery_at": "2026-12-30T19:38:10.430827+00:00",
+  "last_service_recovery_at": "2026-12-30T19:42:31.631177+00:00",
   "last_api_error": {
     "http_status": 503,
     "category": "capacity_unavailable",
     "api_status": "UNAVAILABLE",
     "message_evidence": "high demand",
-    "occurred_at": "2026-12-30T19:25:29.316928+00:00"
+    "occurred_at": "2026-12-30T19:43:12.323266+00:00"
   },
   "service_retry": {
     "policy": "bounded-exponential-v1",
-    "consecutive_failures": 2,
-    "delay_seconds": 126,
+    "consecutive_failures": 1,
+    "delay_seconds": 72,
     "server_retry_seconds": 0,
     "error": "ai_http_503",
-    "failed_at": "2026-12-30T19:40:00.046224+00:00",
-    "retry_after": "2026-12-30T19:42:06.046224+00:00",
+    "failed_at": "2026-12-30T19:43:12.313010+00:00",
+    "retry_after": "2026-12-30T19:44:24.313010+00:00",
     "provider_error": {
       "http_status": 503,
       "category": "capacity_unavailable",
@@ -10954,7 +10955,7 @@
       "message_evidence": "high demand"
     }
   },
-  "retry_after": "2026-12-30T19:42:06.046224+00:00",
+  "retry_after": "2026-12-30T19:44:24.313010+00:00",
   "retry_status": "service_wait",
   "retry_error": "ai_http_503"
 }

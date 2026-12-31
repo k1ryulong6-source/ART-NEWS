@@ -551,7 +551,7 @@
       "requests": 228,
       "input_tokens": 891944,
       "output_tokens": 232963,
-      "reserved_requests": 30,
+      "reserved_requests": 0,
       "unknown_usage_requests": 22
     }
   },
@@ -11249,8 +11249,9 @@
     "52965030338:1": {
       "day": "2026-12-31",
       "allocated": 40,
-      "remaining": 30,
-      "status": "reserved"
+      "remaining": 0,
+      "status": "closed",
+      "actual_requests": 10
     }
   },
   "configuration_repair": {
@@ -11267,5 +11268,17 @@
     "api_status": "UNAVAILABLE",
     "message_evidence": "high demand",
     "occurred_at": "2026-12-31T11:53:09.918922+00:00"
-  }
+  },
+  "service_retry": {
+    "policy": "bounded-exponential-v1",
+    "consecutive_failures": 1,
+    "delay_seconds": 72,
+    "server_retry_seconds": 0,
+    "error": "TimeoutError",
+    "failed_at": "2026-12-31T12:37:27.204859+00:00",
+    "retry_after": "2026-12-31T12:38:39.204859+00:00"
+  },
+  "retry_after": "2026-12-31T12:38:39.204859+00:00",
+  "retry_status": "service_wait",
+  "retry_error": "TimeoutError"
 }

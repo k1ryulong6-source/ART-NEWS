@@ -43,5 +43,80 @@
   },
   "error": "ai_numbers_missing:excerpt:0",
   "retry_policy": "regular",
-  "retry_after": "2026-10-28T18:57:55.291952+00:00"
+  "retry_after": "2026-12-31T19:21:48.832173+00:00",
+  "rejected_units": {
+    "excerpt:0": "译文缺少这些数字，必须用阿拉伯数字写出：7、8",
+    "block:1:text:0": "译文缺少这些数字，必须用阿拉伯数字写出：7、8",
+    "block:5:text:0": "译文缺少这些数字，必须用阿拉伯数字写出：3、7"
+  },
+  "validation_issues": [
+    {
+      "reason": "ai_numbers_missing",
+      "key": "excerpt:0",
+      "source_numbers": [
+        "13",
+        "1585",
+        "40",
+        "7",
+        "8"
+      ],
+      "returned_numbers": [
+        "13",
+        "1585",
+        "40",
+        "7.8"
+      ],
+      "truncated": false
+    },
+    {
+      "reason": "ai_numbers_missing",
+      "key": "block:1:text:0",
+      "source_numbers": [
+        "7",
+        "8"
+      ],
+      "returned_numbers": [
+        "7.8"
+      ],
+      "truncated": false
+    },
+    {
+      "reason": "ai_numbers_missing",
+      "key": "block:5:text:0",
+      "source_numbers": [
+        "0",
+        "1",
+        "11",
+        "13",
+        "17",
+        "1891",
+        "1995",
+        "23",
+        "24",
+        "29",
+        "3",
+        "7",
+        "7000",
+        "8"
+      ],
+      "returned_numbers": [
+        "0",
+        "1",
+        "11",
+        "13",
+        "17",
+        "1891",
+        "1995",
+        "23",
+        "24",
+        "29",
+        "7.3",
+        "7.8",
+        "7000",
+        "8"
+      ],
+      "truncated": false
+    }
+  ],
+  "rejections": 1
 }

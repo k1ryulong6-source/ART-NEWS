@@ -555,11 +555,11 @@
       "unknown_usage_requests": 28
     },
     "2027-01-01": {
-      "requests": 43,
-      "input_tokens": 154721,
-      "output_tokens": 51726,
-      "reserved_requests": 40,
-      "unknown_usage_requests": 5
+      "requests": 46,
+      "input_tokens": 161945,
+      "output_tokens": 53519,
+      "reserved_requests": 37,
+      "unknown_usage_requests": 6
     }
   },
   "reservations": {
@@ -11395,7 +11395,7 @@
     "53123431864:1": {
       "day": "2027-01-01",
       "allocated": 40,
-      "remaining": 40,
+      "remaining": 37,
       "status": "reserved"
     }
   },
@@ -11406,30 +11406,12 @@
     "reason": "Actual Google 404: old model no longer available to new users; recommended 3.5 has Free Tier. Clear only this stale configuration backoff, preserve all requests/tokens/reservations.",
     "cleared_retry_after": "2026-10-15T00:02:01.690921+00:00"
   },
-  "last_service_recovery_at": "2027-01-01T09:58:23.491218+00:00",
+  "last_service_recovery_at": "2027-01-01T10:08:35.279879+00:00",
   "last_api_error": {
     "http_status": 503,
     "category": "capacity_unavailable",
     "api_status": "UNAVAILABLE",
     "message_evidence": "high demand",
     "occurred_at": "2027-01-01T10:03:36.063961+00:00"
-  },
-  "service_retry": {
-    "policy": "bounded-exponential-v1",
-    "consecutive_failures": 1,
-    "delay_seconds": 72,
-    "server_retry_seconds": 0,
-    "error": "ai_http_503",
-    "failed_at": "2027-01-01T10:03:36.054213+00:00",
-    "retry_after": "2027-01-01T10:04:48.054213+00:00",
-    "provider_error": {
-      "http_status": 503,
-      "category": "capacity_unavailable",
-      "api_status": "UNAVAILABLE",
-      "message_evidence": "high demand"
-    }
-  },
-  "retry_after": "2027-01-01T10:04:48.054213+00:00",
-  "retry_status": "service_wait",
-  "retry_error": "ai_http_503"
+  }
 }
